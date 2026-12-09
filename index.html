@@ -25,6 +25,7 @@
   #main{flex:1;display:flex;min-height:0}
   #map{flex:1;min-height:0;background:#e9e6df}
   aside{width:340px;background:var(--panel);border-left:1px solid var(--line);padding:14px;overflow:auto;display:flex;flex-direction:column;gap:14px}
+  aside > *{flex-shrink:0}
   .tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--bg);padding:4px;border-radius:10px}
   .tabs button{border:0;background:transparent;padding:7px 6px;font-size:14px}
   .tabs button.active{background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12);font-weight:600}
@@ -52,6 +53,9 @@
   .acitem:first-child{border-top:0}
   .acitem:hover,.acitem.sel{background:#fff1e8}
   .acitem b{color:var(--accent)}
+  .teil button{display:flex;align-items:center;gap:8px}
+  .teil .dot{width:12px;height:12px;border-radius:50%;flex:none}
+  .teil .cnt{margin-left:auto;color:var(--muted);font-size:13px}
   .settings{display:flex;flex-direction:column;gap:8px;font-size:14px;color:var(--muted)}
   .settings select{font:inherit;padding:4px}
   .small{font-size:12px;color:var(--muted)}
@@ -84,7 +88,7 @@
 <header>
   <h1>Straßen<span>lernen</span></h1>
   <form id="searchForm">
-    <input id="town" type="text" placeholder="Ortschaft in Deutschland, z. B. Münsingen" required autocomplete="off">
+    <input id="town" type="text" placeholder="Ortschaft oder PLZ, z. B. Münsingen oder 72829" required autocomplete="off">
     <button class="primary" type="submit">Laden</button>
   </form>
 </header>
@@ -312,13 +316,111 @@ async function loadLocal(entry) {
   const allowed = new RegExp('^(' + MAIN_TYPES + ($('incPaths').checked ? '|' + PATH_TYPES : '') + ')$');
   const elements = d.streets.filter(w => allowed.test(w.h))
     .map(w => ({ tags: { name: w.n }, geometry: w.g.map(([lat, lon]) => ({ lat, lon })) }));
-  addPlaces((d.places || []).map(p => ({ id: p.id, lat: p.lat, lon: p.lon, tags: { place: p.t, name: p.n } })));
-  return { name: d.name || entry.name, elements, info: 'Lokale Straßendaten, Stand ' + (d.updated || '?') };
+  const places = (d.places || []).map(p => ({ id: p.id, lat: p.lat, lon: p.lon, tags: { place: p.t, name: p.n } }));
+  addPlaces(places);
+  return { name: d.name || entry.name, elements, places, info: 'Lokale Straßendaten, Stand ' + (d.updated || '?') };
+}
+
+// ---------- Suche per Postleitzahl mit Auswahl des Teilorts ----------
+const TEILORT_TYPES = ['city', 'town', 'village', 'suburb', 'quarter', 'hamlet', 'neighbourhood'];
+const TEIL_COLORS = ['#e8590c', '#1c7ed6', '#2f9e44', '#ae3ec9', '#f08c00', '#0c8599', '#d6336c', '#5c940d', '#6741d9', '#868e96'];
+let choosing = false;   // true, solange die Teilort-Auswahl offen ist
+
+async function loadPostcode(plz, wanted) {
+  let ways = null, places = [], info = '';
+  // 1. lokale Daten (daten/index.json, Feld "plz")
+  const entry = (await getLocalIndex()).find(e => (e.plz || []).includes(plz));
+  if (entry) {
+    try { const loc = await loadLocal(entry); ways = loc.elements; places = loc.places; info = loc.info; }
+    catch (e) { console.warn('Lokale Daten nicht nutzbar, frage Overpass', e); }
+  }
+  // 2. sonst live: PLZ-Gebiet aus OpenStreetMap
+  if (!ways) {
+    const types = MAIN_TYPES + ($('incPaths').checked ? '|' + PATH_TYPES : '');
+    const q = `[out:json][timeout:90];area["boundary"="postal_code"]["postal_code"="${plz}"]->.p;` +
+      `way(area.p)["highway"~"^(${types})$"]["name"];out geom;` +
+      `node(area.p)["place"~"^(${TEILORT_TYPES.join('|')})$"]["name"];out;`;
+    streetLoading = true;
+    let data;
+    try { data = await overpass(q); } finally { streetLoading = false; }
+    ways = (data.elements || []).filter(e => e.type === 'way' && e.geometry && e.tags?.name);
+    places = (data.elements || []).filter(e => e.type === 'node');
+    addPlaces(places);
+    info = 'Straßendaten live von der Overpass-API';
+    if (!ways.length) throw new Error('Zur PLZ ' + plz + ' wurden keine Straßen gefunden.');
+  }
+
+  // Jeden Straßenabschnitt dem nächstgelegenen Teilort zuordnen
+  const teile = places.filter(p => TEILORT_TYPES.includes(p.tags?.place) && p.tags?.name);
+  const k = Math.cos(ways[0].geometry[0].lat * Math.PI / 180);
+  for (const w of ways) {
+    const m = w.geometry[Math.floor(w.geometry.length / 2)];
+    let best = null, bd = Infinity;
+    for (const t of teile) {
+      const d = (t.lat - m.lat) ** 2 + ((t.lon - m.lon) * k) ** 2;
+      if (d < bd) { bd = d; best = t; }
+    }
+    w.teil = best ? (best.tags['name:de'] || best.tags.name) : null;
+  }
+  const counts = new Map();
+  for (const w of ways) if (w.teil) counts.set(w.teil, (counts.get(w.teil) || new Set()).add(w.tags.name));
+  const names = [...counts.keys()].sort((a, b) => counts.get(b).size - counts.get(a).size);
+
+  const finish = t => {
+    choosing = false;
+    return finishTown(t ? `${plz} ${t}` : plz, t ? ways.filter(w => w.teil === t) : ways, info);
+  };
+  if (wanted) {
+    if (/^\(?alle/i.test(wanted)) return finish(null);
+    const t = names.find(n => norm(n) === norm(wanted));
+    if (t) return finish(t);
+  }
+  if (names.length <= 1) return finish(names[0] || null);
+
+  // Vorschau: Straßen je Teilort farbig, dazu Auswahl im Seitenbereich
+  choosing = true;
+  streetLayer.clearLayers(); labelLayer.clearLayers();
+  streets = []; current = target = null; updateProgress();
+  const color = new Map(names.map((n, i) => [n, TEIL_COLORS[i % TEIL_COLORS.length]]));
+  const lines = new Map(names.map(n => [n, []]));
+  for (const w of ways) if (w.teil) lines.get(w.teil).push(w.geometry.map(p => [p.lat, p.lon]));
+  const polys = new Map();
+  for (const n of names) {
+    const pl = L.polyline(lines.get(n), { color: color.get(n), weight: 4, opacity: .85 }).addTo(streetLayer);
+    pl.on('click', () => finish(n));
+    polys.set(n, pl);
+  }
+  map.fitBounds(L.featureGroup([...polys.values()]).getBounds(), { padding: [20, 20] });
+  status('');
+  $('sourceText').textContent = info;
+  $('town').value = plz;
+
+  const opts = el('div', 'opts teil');
+  for (const n of names) {
+    const b = el('button'); const dot = el('span', 'dot'); dot.style.background = color.get(n);
+    b.append(dot, el('span', '', n), el('span', 'cnt', counts.get(n).size + ' Straßen'));
+    b.onclick = () => finish(n);
+    b.onmouseenter = () => polys.forEach((pl, m) => pl.setStyle({ opacity: m === n ? 1 : .2, weight: m === n ? 6 : 4 }));
+    b.onmouseleave = () => polys.forEach(pl => pl.setStyle({ opacity: .85, weight: 4 }));
+    opts.append(b);
+  }
+  const all = el('button', '', 'Alle Teilorte zusammen'); all.onclick = () => finish(null);
+  opts.append(all);
+  quiz.replaceChildren(el('p', 'q', `PLZ ${plz}: Welchen Teilort möchtest du lernen?`),
+    el('p', 'hint', 'Tippe auf einen Teilort – auch direkt auf der Karte möglich.'), opts);
+  quiz.querySelector('.hint').style.marginBottom = '8px';
 }
 
 async function loadTown(q) {
+  // Postleitzahl (optional mit Teilort, z. B. "72829 Kohlstetten")
+  const pm = q.trim().match(/^(\d{5})(?:\s+(.+))?$/);
+  if (pm) return loadPostcode(pm[1], pm[2]);
+  choosing = false;
+
   // Zuerst lokale Daten versuchen (schnell, ohne Overpass)
   const entry = (await getLocalIndex()).find(e => [e.name, ...(e.aliases || [])].some(a => norm(a) === norm(q)));
+  // Teilort-Name aus lokalen Daten (z. B. "Kohlstetten") -> direkt diesen Teilort laden
+  if (entry && entry.plz?.length && norm(entry.name) !== norm(q)) return loadPostcode(entry.plz[0], q.trim());
   if (entry) {
     try {
       const loc = await loadLocal(entry);
@@ -617,6 +719,7 @@ function flash(s) {
 
 // ---------- Ablauf ----------
 function onStreetClick(s) {
+  if (choosing) return;
   if (mode === 'click') { askName(s); return; }
   if (!target || answered) return;
   if (s === target) {
@@ -633,7 +736,7 @@ function onStreetClick(s) {
 }
 
 function nextStreet() {
-  if (!streets.length) return;
+  if (!streets.length || choosing) return;
   const pool = unsolved();
   if (!pool.length) {
     if (current) { const c = current; current = null; styleStreet(c); }

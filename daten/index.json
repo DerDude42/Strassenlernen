@@ -2,6 +2,15 @@
   {
     "name": "Engstingen",
     "file": "engstingen.json",
-    "aliases": ["engstingen", "großengstingen", "grossengstingen", "kleinengstingen", "kohlstetten"]
+    "aliases": [
+      "engstingen",
+      "großengstingen",
+      "grossengstingen",
+      "kleinengstingen",
+      "kohlstetten"
+    ],
+    "plz": [
+      "72829"
+    ]
   }
 ]

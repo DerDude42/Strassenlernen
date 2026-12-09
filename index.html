@@ -540,9 +540,10 @@ function askNameText(s) {
   let items = [], sel = -1;
 
   const hide = () => { list.style.display = 'none'; items = []; sel = -1; };
-  function mark(n, v) {               // Treffer im Namen hervorheben
-    const i = norm(n).indexOf(v); const frag = document.createDocumentFragment();
-    if (i < 0 || n.length !== norm(n).length) { frag.append(n); return frag; }
+  function mark(n) {                  // Treffer im Namen hervorheben
+    const v = inp.value.trim().toLowerCase(), i = v ? n.toLowerCase().indexOf(v) : -1;
+    const frag = document.createDocumentFragment();
+    if (i < 0) { frag.append(n); return frag; }
     frag.append(n.slice(0, i), el('b', '', n.slice(i, i + v.length)), n.slice(i + v.length));
     return frag;
   }
@@ -554,7 +555,7 @@ function askNameText(s) {
     items = [...starts, ...inside].slice(0, 8);
     if (items.length === 1 && norm(items[0]) === v) items = [];
     items.forEach((n, i) => {
-      const it = el('div', 'acitem'); it.append(mark(n, v));
+      const it = el('div', 'acitem'); it.append(mark(n));
       it.onmousedown = e => { e.preventDefault(); choose(i); };
       list.append(it);
     });

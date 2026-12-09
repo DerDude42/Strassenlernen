@@ -90,6 +90,7 @@
     <div>
       <div class="progress" id="progressText">Noch keine Ortschaft geladen.</div>
       <div class="bar"><div id="progressBar"></div></div>
+      <div class="small" id="sourceText"></div>
     </div>
 
     <div id="quiz"><p class="hint">Gib oben eine Ortschaft ein und tippe auf „Laden“.</p></div>
@@ -256,7 +257,40 @@ async function overpassNow(q, quiet) {
   throw new Error('Kein Straßendaten-Server hat geantwortet.\n' + errors.join('\n'));
 }
 
+// ---------- Lokale Straßendaten (daten/*.json, per GitHub Action erzeugt) ----------
+const norm = t => t.trim().toLowerCase().replace(/ß/g, 'ss').replace(/\s+/g, ' ');
+let localIndex = null;
+async function getLocalIndex() {
+  if (localIndex) return localIndex;
+  try {
+    const r = await fetch('daten/index.json', { cache: 'no-cache' });
+    localIndex = r.ok ? await r.json() : [];
+  } catch (e) { localIndex = []; }
+  return localIndex;
+}
+
+async function loadLocal(entry) {
+  status('Lade Straßen …');
+  const r = await fetch('daten/' + entry.file, { cache: 'no-cache' });
+  if (!r.ok) throw new Error('lokale Datei fehlt (HTTP ' + r.status + ')');
+  const d = await r.json();
+  const allowed = new RegExp('^(' + MAIN_TYPES + ($('incPaths').checked ? '|' + PATH_TYPES : '') + ')$');
+  const elements = d.streets.filter(w => allowed.test(w.h))
+    .map(w => ({ tags: { name: w.n }, geometry: w.g.map(([lat, lon]) => ({ lat, lon })) }));
+  addPlaces((d.places || []).map(p => ({ id: p.id, lat: p.lat, lon: p.lon, tags: { place: p.t, name: p.n } })));
+  return { name: d.name || entry.name, elements, info: 'Lokale Straßendaten, Stand ' + (d.updated || '?') };
+}
+
 async function loadTown(q) {
+  // Zuerst lokale Daten versuchen (schnell, ohne Overpass)
+  const entry = (await getLocalIndex()).find(e => [e.name, ...(e.aliases || [])].some(a => norm(a) === norm(q)));
+  if (entry) {
+    try {
+      const loc = await loadLocal(entry);
+      return finishTown(loc.name, loc.elements, loc.info);
+    } catch (e) { console.warn('Lokale Daten nicht nutzbar, frage Overpass', e); }
+  }
+
   status('Suche Ortschaft …');
   const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=de&countrycodes=de&q=' + encodeURIComponent(q));
   const res = (await r.json()).filter(p => DE_BOUNDS.contains([+p.lat, +p.lon]));
@@ -274,13 +308,18 @@ async function loadTown(q) {
   let data;
   try { data = await overpass(query); } finally { streetLoading = false; }
   const name = (place.name || place.display_name.split(',')[0]);
-  build(data.elements || []);
+  finishTown(name, data.elements || [], 'Straßendaten live von der Overpass-API');
+}
+
+function finishTown(name, elements, info) {
+  build(elements);
   if (!streets.length) throw new Error('Keine Straßen mit Namen gefunden.');
   state = restore(name);
   $('town').value = name;
   save();
   refreshAll();
   map.fitBounds(L.featureGroup(streets.map(s => s.vis)).getBounds(), { padding: [20, 20] });
+  $('sourceText').textContent = info;
   status('');
   startMode();
 }

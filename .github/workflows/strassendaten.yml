@@ -1,0 +1,75 @@
+name: Straßendaten aktualisieren
+
+# Lädt die Straßen (mit Namen) und Ortsnamen der Gemeinde Engstingen aus
+# OpenStreetMap (Overpass-API) und legt sie als daten/engstingen.json ab.
+on:
+  workflow_dispatch:          # manuell starten: Reiter "Actions" -> "Run workflow"
+  schedule:
+    - cron: '17 3 1 * *'      # monatlich am 1. um 03:17 UTC
+  push:
+    paths:
+      - '.github/workflows/strassendaten.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Daten von Overpass laden
+        run: |
+          set -euo pipefail
+          TYPES='primary|secondary|tertiary|unclassified|residential|living_street|pedestrian|service|road|primary_link|secondary_link|tertiary_link|track|path|footway|cycleway|bridleway|steps'
+          QUERY="[out:json][timeout:180];
+          area[\"boundary\"=\"administrative\"][\"admin_level\"=\"8\"][\"name\"=\"Engstingen\"]->.a;
+          way(area.a)[\"highway\"~\"^(${TYPES})\$\"][\"name\"];
+          out geom;
+          node(area.a)[\"place\"][\"name\"];
+          out;"
+          for url in https://overpass-api.de/api/interpreter https://overpass.private.coffee/api/interpreter https://overpass.kumi.systems/api/interpreter; do
+            echo "Versuche $url"
+            if curl -sf --retry 2 --retry-delay 20 -m 300 -A 'strassenlernen (GitHub Action)' \
+                 --data-urlencode "data=${QUERY}" "$url" -o raw.json && jq -e '.elements | length > 0' raw.json >/dev/null; then
+              break
+            fi
+            rm -f raw.json
+          done
+          test -f raw.json
+
+      - name: In kompaktes Format umwandeln
+        run: |
+          set -euo pipefail
+          jq -c --arg updated "$(date -u +%Y-%m-%d)" '
+            def r: (. * 1000000 | round) / 1000000;
+            {
+              name: "Engstingen",
+              updated: $updated,
+              source: "© OpenStreetMap-Mitwirkende, ODbL",
+              streets: [ .elements[] | select(.type == "way" and .geometry)
+                         | { n: .tags.name, h: .tags.highway, g: [ .geometry[] | [ (.lat | r), (.lon | r) ] ] } ],
+              places:  [ .elements[] | select(.type == "node")
+                         | { id, n: (.tags["name:de"] // .tags.name), t: .tags.place, lat: (.lat | r), lon: (.lon | r) } ]
+            }' raw.json > daten/engstingen.json
+          N=$(jq '[.streets[].n] | unique | length' daten/engstingen.json)
+          echo "Straßen mit Namen: $N"
+          test "$N" -ge 20
+          ls -l daten/engstingen.json
+
+      - name: Ins Repo schreiben
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898+github-actions[bot]@users.noreply.github.com'
+          # nur committen, wenn sich mehr als das Datum geändert hat
+          if git diff --quiet -- daten/engstingen.json 2>/dev/null && git ls-files --error-unmatch daten/engstingen.json >/dev/null 2>&1; then
+            echo "Keine Änderungen."; exit 0
+          fi
+          if git ls-files --error-unmatch daten/engstingen.json >/dev/null 2>&1 && \
+             [ "$(git show HEAD:daten/engstingen.json | jq -c 'del(.updated)')" = "$(jq -c 'del(.updated)' daten/engstingen.json)" ]; then
+            echo "Nur das Datum hat sich geändert – kein Commit."; exit 0
+          fi
+          git add daten/engstingen.json
+          git commit -m "Straßendaten Engstingen aktualisiert"
+          git push

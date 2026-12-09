@@ -1,2 +1,13 @@
 # Strassenlernen
-Strassennamen lernen
+
+Strassennamen lernen – eine Website, um die Straßennamen einer Ortschaft zu lernen.
+
+- Karte der Ortschaft ohne Straßennamen (OpenStreetMap / CARTO „no labels“)
+- Straße antippen → sie wird hervorgehoben (Verlauf von wo bis wo)
+- Aus einer Auswahl den richtigen Straßennamen zuordnen
+- Zweiter Modus: Name wird angezeigt, Straße auf der Karte finden
+- Fortschritt wird pro Ortschaft im Browser gespeichert
+
+Einfach `index.html` im Browser öffnen oder über GitHub Pages aufrufen.
+
+Kartendaten © OpenStreetMap-Mitwirkende (ODbL), Karte © CARTO, Straßen über die Overpass-API.

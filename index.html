@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Straßenlernen</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  :root{
+    --bg:#f6f4ef; --panel:#ffffff; --ink:#1f2a33; --muted:#6b7680; --line:#e3ded4;
+    --accent:#e8590c; --ok:#2e9d5b; --bad:#d6336c; --street:#9aa3ad;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg);
+       display:flex;flex-direction:column;height:100dvh}
+  header{display:flex;gap:12px;align-items:center;padding:10px 14px;background:var(--ink);color:#fff;flex-wrap:wrap}
+  header h1{font-size:18px;margin:0;letter-spacing:.3px}
+  header h1 span{color:#ffb38a}
+  form{display:flex;gap:6px;flex:1;min-width:240px}
+  input[type=text]{flex:1;padding:8px 10px;border-radius:8px;border:0;font:inherit;min-width:0}
+  button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--ink);padding:8px 12px}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+  button:disabled{cursor:default;opacity:.75}
+  #main{flex:1;display:flex;min-height:0}
+  #map{flex:1;min-height:0;background:#e9e6df}
+  aside{width:340px;background:var(--panel);border-left:1px solid var(--line);padding:14px;overflow:auto;display:flex;flex-direction:column;gap:14px}
+  .tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--bg);padding:4px;border-radius:10px}
+  .tabs button{border:0;background:transparent;padding:7px 6px;font-size:14px}
+  .tabs button.active{background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12);font-weight:600}
+  .progress{font-size:14px;color:var(--muted)}
+  .bar{height:8px;background:var(--bg);border-radius:4px;overflow:hidden;margin-top:6px}
+  .bar div{height:100%;background:var(--ok);width:0;transition:width .3s}
+  #quiz{border:1px solid var(--line);border-radius:12px;padding:12px;min-height:120px}
+  .q{margin:0 0 10px;font-weight:600}
+  .target{font-size:20px;font-weight:700;color:var(--accent);margin:0 0 6px}
+  .hint{color:var(--muted);font-size:13px;margin:0}
+  .opts{display:grid;grid-template-columns:1fr;gap:6px}
+  .opts button{text-align:left}
+  .opts button.ok{background:var(--ok);border-color:var(--ok);color:#fff}
+  .opts button.bad{background:var(--bad);border-color:var(--bad);color:#fff}
+  .fb{margin:10px 0 0;font-weight:600}
+  .fb.ok{color:var(--ok)} .fb.bad{color:var(--bad)}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .settings{display:flex;flex-direction:column;gap:8px;font-size:14px;color:var(--muted)}
+  .settings select{font:inherit;padding:4px}
+  .small{font-size:12px;color:var(--muted)}
+  #status{position:fixed;left:50%;top:70px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:8px 14px;border-radius:20px;
+          font-size:14px;z-index:1000;display:none;box-shadow:0 4px 14px rgba(0,0,0,.25)}
+  .lbl{background:rgba(255,255,255,.85);border:0;box-shadow:none;font-size:11px;padding:1px 4px;color:var(--ok);font-weight:600}
+  .lbl:before{display:none}
+  .leaflet-tooltip.flash{font-weight:600;color:var(--bad)}
+  @media (max-width:800px){
+    #main{flex-direction:column}
+    aside{width:auto;border-left:0;border-top:1px solid var(--line);max-height:46%;padding:10px;gap:10px}
+    .opts{grid-template-columns:1fr 1fr}
+    .settings{flex-direction:row;flex-wrap:wrap;gap:4px 14px}
+    #status{top:110px}
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Straßen<span>lernen</span></h1>
+  <form id="searchForm">
+    <input id="town" type="text" placeholder="Ortschaft eingeben, z. B. Münsingen" required autocomplete="off">
+    <button class="primary" type="submit">Laden</button>
+  </form>
+</header>
+
+<div id="main">
+  <div id="map"></div>
+  <aside>
+    <div class="tabs">
+      <button id="tabClick" class="active">Straße benennen</button>
+      <button id="tabFind">Straße finden</button>
+    </div>
+
+    <div>
+      <div class="progress" id="progressText">Noch keine Ortschaft geladen.</div>
+      <div class="bar"><div id="progressBar"></div></div>
+    </div>
+
+    <div id="quiz"><p class="hint">Gib oben eine Ortschaft ein und tippe auf „Laden“.</p></div>
+
+    <div class="row">
+      <button id="nextBtn">Nächste Straße</button>
+      <button id="resetBtn">Fortschritt zurücksetzen</button>
+    </div>
+
+    <div class="settings">
+      <label>Antwortmöglichkeiten
+        <select id="optCount"><option>4</option><option selected>6</option><option>8</option></select>
+      </label>
+      <label><input type="checkbox" id="incPaths"> Feld-/Fußwege mit Namen</label>
+      <label><input type="checkbox" id="showLabels" checked> Namen gelernter Straßen zeigen</label>
+    </div>
+
+    <p class="small">Kartendaten © OpenStreetMap-Mitwirkende (ODbL), Karte © CARTO. Straßen werden über die Overpass-API geladen.</p>
+  </aside>
+</div>
+<div id="status"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+const MAIN_TYPES = 'primary|secondary|tertiary|unclassified|residential|living_street|pedestrian|service|road|primary_link|secondary_link|tertiary_link';
+const PATH_TYPES = 'track|path|footway|cycleway|bridleway|steps';
+
+const $ = id => document.getElementById(id);
+const quiz = $('quiz');
+
+// ---------- Karte ----------
+const map = L.map('map', { zoomControl: true }).setView([51.1, 10.4], 6);
+L.tileLayer('https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png', {
+  subdomains: 'abcd', maxZoom: 20,
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>-Mitwirkende &copy; <a href="https://carto.com/">CARTO</a>'
+}).addTo(map);
+const streetLayer = L.layerGroup().addTo(map);
+const labelLayer = L.layerGroup().addTo(map);
+
+// ---------- Zustand ----------
+let streets = [];
+let state = { town: '', solved: new Set(), right: 0, wrong: 0 };
+let mode = 'click';      // 'click' = Straße benennen, 'find' = Straße finden
+let current = null;      // markierte Straße (Modus benennen)
+let target = null;       // gesuchte Straße (Modus finden)
+let attempts = 0;
+let answered = false;
+
+// ---------- Speicher (nur lokal im Browser) ----------
+const key = t => 'strassenlernen:' + t.trim().toLowerCase();
+function save() {
+  try {
+    localStorage.setItem(key(state.town), JSON.stringify({ solved: [...state.solved], right: state.right, wrong: state.wrong }));
+    localStorage.setItem('strassenlernen:last', state.town);
+  } catch (e) {}
+}
+function restore(town) {
+  try {
+    const d = JSON.parse(localStorage.getItem(key(town)) || 'null');
+    if (d) return { town, solved: new Set(d.solved), right: d.right || 0, wrong: d.wrong || 0 };
+  } catch (e) {}
+  return { town, solved: new Set(), right: 0, wrong: 0 };
+}
+
+// ---------- Hilfen ----------
+function status(msg) { const s = $('status'); s.textContent = msg || ''; s.style.display = msg ? 'block' : 'none'; }
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function unsolved() { return streets.filter(s => !state.solved.has(s.name)); }
+function midPoint(s) {
+  const longest = s.lines.reduce((a, b) => (b.length > a.length ? b : a));
+  return longest[Math.floor(longest.length / 2)];
+}
+
+// ---------- Laden ----------
+async function overpass(q) {
+  let err;
+  for (const url of OVERPASS) {
+    try {
+      const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q),
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return await r.json();
+    } catch (e) { err = e; }
+  }
+  throw err;
+}
+
+async function loadTown(q) {
+  status('Suche Ortschaft …');
+  const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=de&q=' + encodeURIComponent(q));
+  const res = await r.json();
+  if (!res.length) throw new Error('Ortschaft nicht gefunden.');
+  const place = res.find(p => p.osm_type === 'relation' && (p.category === 'boundary' || p.type === 'administrative'))
+             || res.find(p => p.osm_type === 'relation') || res[0];
+
+  let pre = '', sel;
+  if (place.osm_type === 'relation') { pre = `area(${3600000000 + Number(place.osm_id)})->.a;`; sel = '(area.a)'; }
+  else { sel = `(around:1500,${place.lat},${place.lon})`; }
+  const types = MAIN_TYPES + ($('incPaths').checked ? '|' + PATH_TYPES : '');
+  const query = `[out:json][timeout:90];${pre}way${sel}["highway"~"^(${types})$"]["name"];out geom;`;
+
+  status('Lade Straßen …');
+  const data = await overpass(query);
+  const name = (place.name || place.display_name.split(',')[0]);
+  build(data.elements || []);
+  if (!streets.length) throw new Error('Keine Straßen mit Namen gefunden.');
+  state = restore(name);
+  $('town').value = name;
+  save();
+  refreshAll();
+  map.fitBounds(L.featureGroup(streets.map(s => s.vis)).getBounds(), { padding: [20, 20] });
+  status('');
+  startMode();
+}
+
+function build(elements) {
+  streetLayer.clearLayers(); labelLayer.clearLayers();
+  const byName = new Map(); streets = []; current = target = null;
+  for (const w of elements) {
+    if (!w.geometry || !w.tags || !w.tags.name) continue;
+    let s = byName.get(w.tags.name);
+    if (!s) { s = { name: w.tags.name, lines: [] }; byName.set(s.name, s); streets.push(s); }
+    s.lines.push(w.geometry.map(p => [p.lat, p.lon]));
+  }
+  for (const s of streets) {
+    s.bounds = L.latLngBounds(s.lines.flat());
+    s.center = s.bounds.getCenter();
+    s.hit = L.polyline(s.lines, { color: '#000', weight: 22, opacity: 0.01 }).addTo(streetLayer);
+    s.vis = L.polyline(s.lines, { color: '#9aa3ad', weight: 4, opacity: .95, lineCap: 'round', lineJoin: 'round' }).addTo(streetLayer);
+    s.hit.on('click', () => onStreetClick(s));
+    s.vis.on('click', () => onStreetClick(s));
+  }
+}
+
+// ---------- Darstellung ----------
+function styleStreet(s) {
+  let color = '#9aa3ad', weight = 4;
+  if (state.solved.has(s.name)) color = '#2e9d5b';
+  if (s === current || (s === target && s.revealed)) { color = '#e8590c'; weight = 8; }
+  if (s.flash) { color = '#d6336c'; weight = 7; }
+  s.vis.setStyle({ color, weight });
+  if (weight > 4) s.vis.bringToFront();
+}
+function refreshAll() {
+  streets.forEach(styleStreet);
+  updateLabels();
+  updateProgress();
+}
+function updateLabels() {
+  labelLayer.clearLayers();
+  if (!$('showLabels').checked) return;
+  for (const s of streets) {
+    if (!state.solved.has(s.name)) continue;
+    L.tooltip({ permanent: true, direction: 'center', className: 'lbl', interactive: false })
+      .setLatLng(midPoint(s)).setContent(s.name).addTo(labelLayer);
+  }
+}
+function updateProgress() {
+  const n = streets.length, k = streets.filter(s => state.solved.has(s.name)).length;
+  $('progressText').textContent = n
+    ? `${state.town}: ${k} von ${n} Straßen gelernt · ${state.right} richtig · ${state.wrong} falsch`
+    : 'Noch keine Ortschaft geladen.';
+  $('progressBar').style.width = n ? (100 * k / n) + '%' : '0';
+}
+function showStreet(s) {
+  const view = map.getBounds();
+  if (!view.contains(s.bounds) || map.getZoom() < 14) map.flyToBounds(s.bounds, { padding: [60, 60], maxZoom: 17, duration: .6 });
+}
+
+// ---------- Modus: Straße benennen ----------
+function makeOptions(s) {
+  const n = Math.min(+$('optCount').value, streets.length);
+  // Ablenker bevorzugt aus der Nähe – das macht es anspruchsvoller
+  const near = streets.filter(o => o !== s)
+    .map(o => ({ o, d: map.distance(o.center, s.center) }))
+    .sort((a, b) => a.d - b.d)
+    .slice(0, Math.max(n * 3, 12)).map(x => x.o);
+  return shuffle([s, ...shuffle(near).slice(0, n - 1)]);
+}
+
+function askName(s) {
+  const prev = current; current = s; answered = false;
+  if (prev) styleStreet(prev);
+  styleStreet(s); showStreet(s);
+  quiz.replaceChildren(el('p', 'q', 'Wie heißt die markierte Straße?'));
+  const opts = el('div', 'opts');
+  for (const o of makeOptions(s)) {
+    const b = el('button', '', o.name);
+    b.onclick = () => answer(s, o, b, opts);
+    opts.append(b);
+  }
+  quiz.append(opts);
+}
+
+function answer(s, o, btn, opts) {
+  if (answered) return; answered = true;
+  const fb = el('p', 'fb');
+  if (o === s) {
+    btn.classList.add('ok'); state.right++; state.solved.add(s.name);
+    fb.classList.add('ok'); fb.textContent = 'Richtig!';
+  } else {
+    btn.classList.add('bad'); state.wrong++; state.solved.delete(s.name);
+    [...opts.children].find(b => b.textContent === s.name).classList.add('ok');
+    fb.classList.add('bad'); fb.textContent = 'Leider falsch – richtig ist ' + s.name + '.';
+  }
+  [...opts.children].forEach(b => b.disabled = true);
+  const next = el('button', 'primary', 'Weiter'); next.style.marginTop = '8px';
+  next.onclick = nextStreet;
+  quiz.append(fb, next);
+  save(); refreshAll();
+}
+
+// ---------- Modus: Straße finden ----------
+function askFind(s) {
+  if (target) { target.revealed = false; styleStreet(target); }
+  target = s; attempts = 0; answered = false;
+  quiz.replaceChildren(el('p', 'q', 'Wo ist die'), el('p', 'target', s.name),
+    el('p', 'hint', 'Tippe auf der Karte auf die Straße.'));
+  const reveal = el('button', '', 'Zeigen'); reveal.style.marginTop = '10px';
+  reveal.onclick = () => revealTarget(false);
+  quiz.append(reveal);
+}
+
+function revealTarget(byMistakes) {
+  if (answered) return; answered = true;
+  target.revealed = true; state.wrong++; state.solved.delete(target.name);
+  styleStreet(target); showStreet(target);
+  const fb = el('p', 'fb bad', byMistakes ? 'Drei Fehlversuche – hier verläuft sie.' : 'Hier verläuft sie.');
+  const next = el('button', 'primary', 'Weiter'); next.style.marginTop = '8px'; next.onclick = nextStreet;
+  quiz.querySelectorAll('button').forEach(b => b.remove());
+  quiz.append(fb, next);
+  save(); refreshAll();
+}
+
+function flash(s) {
+  s.flash = true; styleStreet(s);
+  const t = L.tooltip({ permanent: true, direction: 'top', className: 'flash' }).setLatLng(midPoint(s)).setContent(s.name).addTo(map);
+  setTimeout(() => { s.flash = false; styleStreet(s); t.remove(); }, 1600);
+}
+
+// ---------- Ablauf ----------
+function onStreetClick(s) {
+  if (mode === 'click') { askName(s); return; }
+  if (!target || answered) return;
+  if (s === target) {
+    answered = true; state.right++; state.solved.add(s.name);
+    target.revealed = true; styleStreet(s);
+    const next = el('button', 'primary', 'Weiter'); next.style.marginTop = '8px'; next.onclick = nextStreet;
+    quiz.querySelectorAll('button').forEach(b => b.remove());
+    quiz.append(el('p', 'fb ok', 'Richtig gefunden!'), next);
+    save(); refreshAll();
+  } else {
+    attempts++; flash(s);
+    if (attempts >= 3) revealTarget(true);
+  }
+}
+
+function nextStreet() {
+  if (!streets.length) return;
+  const pool = unsolved();
+  if (!pool.length) {
+    if (current) { const c = current; current = null; styleStreet(c); }
+    quiz.replaceChildren(el('p', 'q', '🎉 Alle Straßen gelernt!'),
+      el('p', 'hint', 'Setze den Fortschritt zurück, um von vorn zu beginnen – oder tippe zur Wiederholung auf beliebige Straßen.'));
+    return;
+  }
+  const s = pool[Math.floor(Math.random() * pool.length)];
+  mode === 'click' ? askName(s) : askFind(s);
+}
+
+function startMode() {
+  if (current) { const c = current; current = null; styleStreet(c); }
+  if (target) { target.revealed = false; const t = target; target = null; styleStreet(t); }
+  if (!streets.length) return;
+  if (mode === 'click') {
+    quiz.replaceChildren(el('p', 'q', 'Tippe auf eine Straße auf der Karte'),
+      el('p', 'hint', 'oder auf „Nächste Straße“ für eine zufällige, noch nicht gelernte Straße.'));
+  } else nextStreet();
+}
+
+function setMode(m) {
+  mode = m;
+  $('tabClick').classList.toggle('active', m === 'click');
+  $('tabFind').classList.toggle('active', m === 'find');
+  startMode();
+}
+
+// ---------- Bedienelemente ----------
+$('searchForm').onsubmit = async e => {
+  e.preventDefault();
+  const q = $('town').value.trim(); if (!q) return;
+  try { await loadTown(q); }
+  catch (err) {
+    status('');
+    quiz.replaceChildren(el('p', 'fb bad', 'Fehler: ' + (err.message || err)),
+      el('p', 'hint', 'Prüfe die Schreibweise oder versuche es in einer Minute erneut (die Kartendienste begrenzen Anfragen).'));
+  }
+};
+$('tabClick').onclick = () => setMode('click');
+$('tabFind').onclick = () => setMode('find');
+$('nextBtn').onclick = nextStreet;
+$('showLabels').onchange = updateLabels;
+$('resetBtn').onclick = () => {
+  if (!streets.length) return;
+  state.solved.clear(); state.right = 0; state.wrong = 0;
+  save(); refreshAll(); startMode();
+};
+
+// Zuletzt genutzte Ortschaft automatisch laden
+try {
+  const last = localStorage.getItem('strassenlernen:last');
+  if (last) { $('town').value = last; $('searchForm').requestSubmit(); }
+} catch (e) {}
+</script>
+</body>
+</html>

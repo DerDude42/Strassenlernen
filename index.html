@@ -50,6 +50,17 @@
   .lbl{background:rgba(255,255,255,.85);border:0;box-shadow:none;font-size:11px;padding:1px 4px;color:var(--ok);font-weight:600}
   .lbl:before{display:none}
   .leaflet-tooltip.flash{font-weight:600;color:var(--bad)}
+  /* Ortsnamen */
+  .leaflet-places-pane{pointer-events:none}
+  .place{background:none;border:0}
+  .place span{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);white-space:nowrap;color:#3d4650;
+              font-weight:600;letter-spacing:.2px;
+              text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 2px #fff,0 0 1px #fff}
+  .place.city span{font-size:16px;font-weight:700;color:#1f2a33}
+  .place.town span{font-size:14px;font-weight:700}
+  .place.village span{font-size:13px}
+  .place.suburb span{font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#6b7680}
+  .place.hamlet span, .place.quarter span{font-size:11px;color:#6b7680}
   @media (max-width:800px){
     #main{flex-direction:column}
     aside{width:auto;border-left:0;border-top:1px solid var(--line);max-height:46%;padding:10px;gap:10px}
@@ -63,7 +74,7 @@
 <header>
   <h1>Straßen<span>lernen</span></h1>
   <form id="searchForm">
-    <input id="town" type="text" placeholder="Ortschaft eingeben, z. B. Münsingen" required autocomplete="off">
+    <input id="town" type="text" placeholder="Ortschaft in Deutschland, z. B. Münsingen" required autocomplete="off">
     <button class="primary" type="submit">Laden</button>
   </form>
 </header>
@@ -94,9 +105,10 @@
       </label>
       <label><input type="checkbox" id="incPaths"> Feld-/Fußwege mit Namen</label>
       <label><input type="checkbox" id="showLabels" checked> Namen gelernter Straßen zeigen</label>
+      <label><input type="checkbox" id="showPlaces" checked> Ortsnamen zeigen</label>
     </div>
 
-    <p class="small">Straßendaten © OpenStreetMap-Mitwirkende (ODbL), geladen über die Overpass-API. Hintergrundkarte © CARTO bzw. Esri.</p>
+    <p class="small">Straßen- und Ortsdaten © OpenStreetMap-Mitwirkende (ODbL), geladen über die Overpass-API. Hintergrundkarte © CARTO bzw. Esri.</p>
   </aside>
 </div>
 <div id="status"></div>
@@ -112,26 +124,33 @@ const OVERPASS = [
 const MAIN_TYPES = 'primary|secondary|tertiary|unclassified|residential|living_street|pedestrian|service|road|primary_link|secondary_link|tertiary_link';
 const PATH_TYPES = 'track|path|footway|cycleway|bridleway|steps';
 
+// Deutschland (mit etwas Rand)
+const DE_BOUNDS = L.latLngBounds([47.2, 5.8], [55.1, 15.1]);
+const DE_MAX = L.latLngBounds([46.6, 5.0], [55.6, 15.9]);
+
 const $ = id => document.getElementById(id);
 const quiz = $('quiz');
 
 // ---------- Karte ----------
-const map = L.map('map', { zoomControl: true }).setView([51.1, 10.4], 6);
-// Hintergrundkarten ohne Beschriftung, ohne API-Schlüssel (Esri)
+const map = L.map('map', {
+  zoomControl: true, minZoom: 6, maxBounds: DE_MAX, maxBoundsViscosity: 1.0
+});
+map.fitBounds(DE_BOUNDS);
+// Hintergrundkarten ohne Beschriftung
 // CARTO-Schlüssel (kostenlos, öffentlich sichtbar – bei Bedarf auf carto.com einschränken)
 const CARTO_KEY = 'cb1_5njr_1_8191e55732af8da66f1cd398';
 const cartoAttr = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>-Mitwirkende &copy; <a href="https://carto.com/attributions">CARTO</a>';
 const carto = style => L.tileLayer(`https://basemaps.cartocdn.com/rastertiles/${style}/{z}/{x}/{y}{r}.png?key=${CARTO_KEY}`, {
-  maxZoom: 20, attribution: cartoAttr
+  maxZoom: 20, attribution: cartoAttr, bounds: DE_MAX
 });
 const baseVoyager = carto('voyager_nolabels');
 const baseLight = carto('light_nolabels');
 const esriAttr = 'Tiles &copy; Esri — Esri, HERE, Garmin, &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>-Mitwirkende';
 const baseGray = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
-  maxNativeZoom: 16, maxZoom: 19, attribution: esriAttr
+  maxNativeZoom: 16, maxZoom: 19, attribution: esriAttr, bounds: DE_MAX
 });
 const baseSat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-  maxNativeZoom: 18, maxZoom: 19, attribution: 'Luftbild &copy; Esri, Maxar, Earthstar Geographics'
+  maxNativeZoom: 18, maxZoom: 19, attribution: 'Luftbild &copy; Esri, Maxar, Earthstar Geographics', bounds: DE_MAX
 });
 const bases = { 'Voyager (CARTO)': baseVoyager, 'Hell (CARTO)': baseLight, 'Grau (Esri)': baseGray, 'Luftbild (Esri)': baseSat };
 L.control.layers(bases, null, { position: 'topright' }).addTo(map);
@@ -198,12 +217,12 @@ function overpassErrorText(text) {
   return (msg || doc.body?.textContent || text).replace(/\s+/g, ' ').trim().slice(0, 200);
 }
 
-async function overpass(q) {
+async function overpass(q, quiet = false) {
   const errors = [];
   for (const url of OVERPASS) {
     const host = new URL(url).host;
     try {
-      status('Lade Straßen … (' + host + ')');
+      if (!quiet) status('Lade Straßen … (' + host + ')');
       const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
       const text = await r.text();
@@ -223,9 +242,9 @@ async function overpass(q) {
 
 async function loadTown(q) {
   status('Suche Ortschaft …');
-  const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=de&q=' + encodeURIComponent(q));
-  const res = await r.json();
-  if (!res.length) throw new Error('Ortschaft nicht gefunden.');
+  const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=de&countrycodes=de&q=' + encodeURIComponent(q));
+  const res = (await r.json()).filter(p => DE_BOUNDS.contains([+p.lat, +p.lon]));
+  if (!res.length) throw new Error('Ortschaft in Deutschland nicht gefunden.');
   const place = res.find(p => p.osm_type === 'relation' && (p.category === 'boundary' || p.type === 'administrative'))
              || res.find(p => p.osm_type === 'relation') || res[0];
 
@@ -266,6 +285,73 @@ function build(elements) {
     s.vis.on('click', () => onStreetClick(s));
   }
 }
+
+// ---------- Ortsnamen (ohne Straßennamen) ----------
+// Die Hintergrundkarte hat keine Beschriftung; Ortsnamen kommen aus OSM (place=*).
+map.createPane('places').style.zIndex = 450;
+const placeLayer = L.layerGroup().addTo(map);
+const PLACE_MINZOOM = { city: 6, town: 9, village: 11, suburb: 13, hamlet: 13, quarter: 14 };
+const places = new Map();      // OSM-ID -> { type, marker }
+const loadedCells = new Set(); // bereits geladene Rasterzellen
+const CELL = 0.25;             // Rastergröße in Grad
+let placesBusy = false, placesTimer = null;
+
+function addPlaces(elements) {
+  for (const n of elements) {
+    const t = n.tags && n.tags.place, nm = n.tags && (n.tags['name:de'] || n.tags.name);
+    if (!nm || !PLACE_MINZOOM[t] || places.has(n.id)) continue;
+    const m = L.marker([n.lat, n.lon], {
+      pane: 'places', interactive: false, keyboard: false,
+      icon: L.divIcon({ className: 'place ' + t, html: '<span></span>', iconSize: [0, 0] })
+    });
+    m.on('add', () => { const sp = m.getElement()?.querySelector('span'); if (sp) sp.textContent = nm; });
+    places.set(n.id, { type: t, marker: m });
+  }
+  updatePlaces();
+}
+
+function updatePlaces() {
+  const z = map.getZoom(), on = $('showPlaces').checked, view = map.getBounds().pad(0.2);
+  for (const p of places.values()) {
+    const show = on && z >= PLACE_MINZOOM[p.type] && view.contains(p.marker.getLatLng());
+    if (show && !placeLayer.hasLayer(p.marker)) placeLayer.addLayer(p.marker);
+    else if (!show && placeLayer.hasLayer(p.marker)) placeLayer.removeLayer(p.marker);
+  }
+}
+
+async function loadCities() {
+  const q = `[out:json][timeout:60];node(47.2,5.8,55.1,15.1)["place"="city"]["name"];out;`;
+  try { addPlaces((await overpass(q, true)).elements || []); }
+  catch (e) { console.warn('Städte konnten nicht geladen werden', e); }
+}
+
+async function loadPlacesInView() {
+  if (!$('showPlaces').checked || map.getZoom() < 9 || placesBusy) return;
+  const b = map.getBounds();
+  const s = Math.floor(Math.max(b.getSouth(), 47.2) / CELL), n = Math.floor(Math.min(b.getNorth(), 55.1) / CELL);
+  const w = Math.floor(Math.max(b.getWest(), 5.8) / CELL), e = Math.floor(Math.min(b.getEast(), 15.1) / CELL);
+  const missing = [];
+  for (let y = s; y <= n; y++) for (let x = w; x <= e; x++) if (!loadedCells.has(y + ',' + x)) missing.push([y, x]);
+  if (!missing.length || missing.length > 40) return;
+  const ys = missing.map(c => c[0]), xs = missing.map(c => c[1]);
+  const bbox = [Math.min(...ys) * CELL, Math.min(...xs) * CELL, (Math.max(...ys) + 1) * CELL, (Math.max(...xs) + 1) * CELL].join(',');
+  const q = `[out:json][timeout:60];node(${bbox})["place"~"^(city|town|village|suburb|hamlet|quarter)$"]["name"];out;`;
+  placesBusy = true;
+  try {
+    const data = await overpass(q, true);
+    missing.forEach(c => loadedCells.add(c[0] + ',' + c[1]));
+    addPlaces(data.elements || []);
+  } catch (e) { console.warn('Ortsnamen konnten nicht geladen werden', e); }
+  finally { placesBusy = false; }
+}
+
+map.on('moveend', () => {
+  updatePlaces();
+  clearTimeout(placesTimer);
+  placesTimer = setTimeout(loadPlacesInView, 400);
+});
+$('showPlaces').onchange = () => { updatePlaces(); loadPlacesInView(); };
+loadCities();
 
 // ---------- Darstellung ----------
 function styleStreet(s) {

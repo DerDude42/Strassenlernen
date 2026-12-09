@@ -14,11 +14,16 @@
   html,body{margin:0;height:100%}
   body{font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg);
        display:flex;flex-direction:column;height:100dvh}
-  header{display:flex;gap:12px;align-items:center;padding:10px 14px;background:var(--ink);color:#fff;flex-wrap:wrap}
-  header h1{font-size:18px;margin:0;letter-spacing:.3px}
-  header h1 span{color:#ffb38a}
-  form{display:flex;gap:6px;flex:1;min-width:240px}
-  input[type=text]{flex:1;padding:8px 10px;border-radius:8px;border:0;font:inherit;min-width:0}
+  .phead{display:flex;align-items:center;justify-content:space-between}
+  .phead h1{font-size:19px;margin:0;letter-spacing:.3px}
+  .phead h1 span{color:var(--accent)}
+  .phead .x{display:none;border:0;font-size:26px;line-height:1;padding:2px 8px;background:none}
+  form{display:flex;gap:6px}
+  input[type=text]{flex:1;padding:8px 10px;border-radius:8px;border:1px solid var(--line);font:inherit;min-width:0}
+  #bottom{display:none}
+  .menu-ctl{display:none}
+  .menu-ctl a{font-size:20px;font-weight:700;line-height:30px;text-align:center;cursor:pointer;text-decoration:none;color:var(--ink)}
+  #shade{display:none}
   button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--ink);padding:8px 12px}
   button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
   button:disabled{cursor:default;opacity:.75}
@@ -59,7 +64,7 @@
   .settings{display:flex;flex-direction:column;gap:8px;font-size:14px;color:var(--muted)}
   .settings select{font:inherit;padding:4px}
   .small{font-size:12px;color:var(--muted)}
-  #status{position:fixed;left:50%;top:70px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:8px 14px;border-radius:20px;
+  #status{position:fixed;left:50%;top:14px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:8px 14px;border-radius:20px;
           font-size:14px;z-index:1000;display:none;box-shadow:0 4px 14px rgba(0,0,0,.25)}
   .lbl{background:rgba(255,255,255,.85);border:0;box-shadow:none;font-size:11px;padding:1px 4px;color:var(--ok);font-weight:600}
   .lbl:before{display:none}
@@ -76,26 +81,49 @@
   .place.suburb span{font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#6b7680}
   .place.hamlet span, .place.quarter span{font-size:11px;color:#6b7680}
   @media (max-width:800px){
+    /* Mobil: Karte füllt den Bildschirm, darunter fest die Quiz-Leiste, alles andere im Menü */
     #main{flex-direction:column}
-    aside{width:auto;border-left:0;border-top:1px solid var(--line);max-height:46%;padding:10px;gap:10px}
+    #bottom{display:block;flex:none;background:var(--panel);border-top:1px solid var(--line);
+            padding:8px 10px calc(8px + env(safe-area-inset-bottom));max-height:48%;overflow:auto}
+    #bottom:empty{display:none}
+    #bottom #quiz{border:0;padding:0;min-height:0;border-radius:0}
+    #bottom .q{margin-bottom:6px}
+    #bottom .fb{margin-top:6px}
+    aside{position:fixed;top:0;right:0;bottom:0;width:min(88vw,360px);z-index:1100;border-left:1px solid var(--line);
+          transform:translateX(105%);transition:transform .25s;box-shadow:-6px 0 20px rgba(0,0,0,.18)}
+    aside.open{transform:none}
+    #shade{display:block;position:fixed;inset:0;background:rgba(0,0,0,.25);z-index:1050;opacity:0;pointer-events:none;transition:opacity .25s}
+    #shade.open{opacity:1;pointer-events:auto}
+    .phead .x{display:block}
+    .menu-ctl{display:block}
     .opts{grid-template-columns:1fr 1fr}
-    .settings{flex-direction:row;flex-wrap:wrap;gap:4px 14px}
-    #status{top:110px}
+    .opts button{padding:7px 9px;font-size:14px}
+    .settings{flex-direction:column}
+    /* "Straße finden": gesuchte Straße kompakt in einer Zeile */
+    #quiz.find{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px}
+    #quiz.find .q{margin:0;font-weight:400;color:var(--muted)}
+    #quiz.find .target{margin:0;font-size:19px;flex:1;min-width:0}
+    #quiz.find .hint{display:none}
+    #quiz.find > button{margin:0 !important}
+    #quiz.find .fb{flex:1 1 100%;margin:2px 0 0}
+    .leaflet-control-attribution{font-size:9px}
   }
 </style>
 </head>
 <body>
-<header>
-  <h1>Straßen<span>lernen</span></h1>
-  <form id="searchForm">
-    <input id="town" type="text" placeholder="Ortschaft oder PLZ, z. B. Münsingen oder 72829" required autocomplete="off">
-    <button class="primary" type="submit">Laden</button>
-  </form>
-</header>
-
 <div id="main">
   <div id="map"></div>
-  <aside>
+  <div id="bottom"></div>
+  <aside id="panel">
+    <div class="phead">
+      <h1>Straßen<span>lernen</span></h1>
+      <button class="x" id="closePanel" aria-label="Menü schließen">×</button>
+    </div>
+    <form id="searchForm">
+      <input id="town" type="text" placeholder="Ortschaft oder PLZ, z. B. 72829" required autocomplete="off">
+      <button class="primary" type="submit">Laden</button>
+    </form>
+
     <div class="tabs">
       <button id="tabClick" class="active">Straße benennen</button>
       <button id="tabFind">Straße finden</button>
@@ -107,7 +135,7 @@
       <div class="small" id="sourceText"></div>
     </div>
 
-    <div id="quiz"><p class="hint">Gib oben eine Ortschaft ein und tippe auf „Laden“.</p></div>
+    <div id="quizSlot"><div id="quiz"><p class="hint">Gib eine Ortschaft oder PLZ ein und tippe auf „Laden“.</p></div></div>
 
     <div class="row">
       <button id="nextBtn">Nächste Straße</button>
@@ -129,6 +157,7 @@
     <p class="small">Straßen- und Ortsdaten © OpenStreetMap-Mitwirkende (ODbL), geladen über die Overpass-API. Hintergrundkarte © CARTO bzw. Esri.</p>
   </aside>
 </div>
+<div id="shade"></div>
 <div id="status"></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
@@ -153,6 +182,31 @@ const map = L.map('map', {
   zoomControl: true, minZoom: 6, maxBounds: DE_MAX, maxBoundsViscosity: 1.0
 });
 map.fitBounds(DE_BOUNDS);
+
+// ---------- Mobil: Menü-Knopf auf der Karte, Quiz-Leiste unter der Karte ----------
+const mobileMQ = window.matchMedia('(max-width:800px)');
+const isMobile = () => mobileMQ.matches;
+function openPanel() { $('panel').classList.add('open'); $('shade').classList.add('open'); }
+function closePanel() { $('panel').classList.remove('open'); $('shade').classList.remove('open'); }
+const MenuCtl = L.Control.extend({
+  options: { position: 'topleft' },
+  onAdd() {
+    const d = L.DomUtil.create('div', 'leaflet-bar menu-ctl');
+    const a = L.DomUtil.create('a', '', d); a.textContent = '☰'; a.title = 'Menü'; a.setAttribute('role', 'button');
+    L.DomEvent.disableClickPropagation(d);
+    L.DomEvent.on(a, 'click', e => { L.DomEvent.preventDefault(e); openPanel(); });
+    return d;
+  }
+});
+new MenuCtl().addTo(map);
+function placeQuiz() {
+  const q = document.getElementById('quiz');
+  (isMobile() ? $('bottom') : $('quizSlot')).append(q);
+  if (!isMobile()) closePanel();
+}
+mobileMQ.addEventListener('change', placeQuiz);
+// Karte an geänderte Größe anpassen (z. B. wenn die Quiz-Leiste wächst)
+new ResizeObserver(() => map.invalidateSize()).observe($('map'));
 // Hintergrundkarten ohne Beschriftung
 // CARTO-Schlüssel (kostenlos, öffentlich sichtbar – bei Bedarf auf carto.com einschränken)
 const CARTO_KEY = 'cb1_5njr_1_8191e55732af8da66f1cd398';
@@ -406,6 +460,7 @@ async function loadPostcode(plz, wanted) {
   }
   const all = el('button', '', 'Alle Teilorte zusammen'); all.onclick = () => finish(null);
   opts.append(all);
+  quiz.classList.remove('find');
   quiz.replaceChildren(el('p', 'q', `PLZ ${plz}: Welchen Teilort möchtest du lernen?`),
     el('p', 'hint', 'Tippe auf einen Teilort – auch direkt auf der Karte möglich.'), opts);
   quiz.querySelector('.hint').style.marginBottom = '8px';
@@ -601,6 +656,7 @@ function askName(s) {
   const prev = current; current = s; answered = false;
   if (prev) styleStreet(prev);
   styleStreet(s); showStreet(s);
+  quiz.classList.remove('find');
   quiz.replaceChildren(el('p', 'q', 'Wie heißt die markierte Straße?'));
   if ($('answerMode').value === 'text') { askNameText(s); return; }
   const opts = el('div', 'opts');
@@ -693,6 +749,7 @@ function askNameText(s) {
 function askFind(s) {
   if (target) { target.revealed = false; styleStreet(target); }
   target = s; attempts = 0; answered = false;
+  quiz.classList.add('find');
   quiz.replaceChildren(el('p', 'q', 'Wo ist die'), el('p', 'target', s.name),
     el('p', 'hint', 'Tippe auf der Karte auf die Straße.'));
   const reveal = el('button', '', 'Zeigen'); reveal.style.marginTop = '10px';
@@ -753,8 +810,10 @@ function startMode() {
   if (target) { target.revealed = false; const t = target; target = null; styleStreet(t); }
   if (!streets.length) return;
   if (mode === 'click') {
+    quiz.classList.remove('find');
+    const rnd = el('button', '', 'Zufällige Straße'); rnd.style.marginTop = '8px'; rnd.onclick = nextStreet;
     quiz.replaceChildren(el('p', 'q', 'Tippe auf eine Straße auf der Karte'),
-      el('p', 'hint', 'oder auf „Nächste Straße“ für eine zufällige, noch nicht gelernte Straße.'));
+      el('p', 'hint', 'oder lass dir eine zufällige, noch nicht gelernte Straße zeigen.'), rnd);
   } else nextStreet();
 }
 
@@ -769,6 +828,7 @@ function setMode(m) {
 $('searchForm').onsubmit = async e => {
   e.preventDefault();
   const q = $('town').value.trim(); if (!q) return;
+  $('town').blur(); closePanel(); quiz.classList.remove('find');
   try { await loadTown(q); }
   catch (err) {
     status('');
@@ -776,9 +836,12 @@ $('searchForm').onsubmit = async e => {
       el('p', 'hint', err.hint || 'Prüfe die Schreibweise oder versuche es in einer Minute erneut (die Kartendienste begrenzen Anfragen).'));
   }
 };
-$('tabClick').onclick = () => setMode('click');
-$('tabFind').onclick = () => setMode('find');
-$('nextBtn').onclick = nextStreet;
+$('tabClick').onclick = () => { setMode('click'); closePanel(); };
+$('tabFind').onclick = () => { setMode('find'); closePanel(); };
+$('closePanel').onclick = closePanel;
+$('shade').onclick = closePanel;
+placeQuiz();
+$('nextBtn').onclick = () => { closePanel(); nextStreet(); };
 $('showLabels').onchange = updateLabels;
 try { const m = localStorage.getItem('strassenlernen:answer'); if (m) $('answerMode').value = m; } catch (e) {}
 const syncAnswerMode = () => { $('optCountLbl').style.display = $('answerMode').value === 'text' ? 'none' : ''; };
@@ -798,6 +861,7 @@ $('resetBtn').onclick = () => {
 try {
   const last = localStorage.getItem('strassenlernen:last');
   if (last) { $('town').value = last; $('searchForm').requestSubmit(); }
+  else if (isMobile()) openPanel();
 } catch (e) {}
 loadCities();
 </script>

@@ -217,14 +217,30 @@ function overpassErrorText(text) {
   return (msg || doc.body?.textContent || text).replace(/\s+/g, ' ').trim().slice(0, 200);
 }
 
-async function overpass(q, quiet = false) {
+// Overpass-Anfragen laufen nacheinander (die Server begrenzen gleichzeitige Anfragen pro Nutzer)
+let overpassChain = Promise.resolve();
+let streetLoading = false;
+function overpass(q, quiet = false) {
+  const run = overpassChain.then(() => overpassNow(q, quiet));
+  overpassChain = run.catch(() => {});
+  return run;
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function overpassNow(q, quiet) {
   const errors = [];
-  for (const url of OVERPASS) {
+  for (const [i, url] of OVERPASS.entries()) {
     const host = new URL(url).host;
     try {
-      if (!quiet) status('Lade Straßen … (' + host + ')');
-      const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q),
+      if (!quiet) status(i ? 'Lade Straßen … (Ausweichserver)' : 'Lade Straßen …');
+      let r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+      // Zu viele Anfragen: kurz warten und denselben Server noch einmal versuchen
+      if (r.status === 429 || r.status === 504) {
+        await sleep(3000);
+        r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q),
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+      }
       const text = await r.text();
       let data;
       try { data = JSON.parse(text); }
@@ -254,7 +270,9 @@ async function loadTown(q) {
   const types = MAIN_TYPES + ($('incPaths').checked ? '|' + PATH_TYPES : '');
   const query = `[out:json][timeout:90];${pre}way${sel}["highway"~"^(${types})$"]["name"];out geom;`;
 
-  const data = await overpass(query);
+  streetLoading = true;
+  let data;
+  try { data = await overpass(query); } finally { streetLoading = false; }
   const name = (place.name || place.display_name.split(',')[0]);
   build(data.elements || []);
   if (!streets.length) throw new Error('Keine Straßen mit Namen gefunden.');
@@ -327,6 +345,7 @@ async function loadCities() {
 
 async function loadPlacesInView() {
   if (!$('showPlaces').checked || map.getZoom() < 9 || placesBusy) return;
+  if (streetLoading) { clearTimeout(placesTimer); placesTimer = setTimeout(loadPlacesInView, 1500); return; }
   const b = map.getBounds();
   const s = Math.floor(Math.max(b.getSouth(), 47.2) / CELL), n = Math.floor(Math.min(b.getNorth(), 55.1) / CELL);
   const w = Math.floor(Math.max(b.getWest(), 5.8) / CELL), e = Math.floor(Math.min(b.getEast(), 15.1) / CELL);
@@ -351,7 +370,6 @@ map.on('moveend', () => {
   placesTimer = setTimeout(loadPlacesInView, 400);
 });
 $('showPlaces').onchange = () => { updatePlaces(); loadPlacesInView(); };
-loadCities();
 
 // ---------- Darstellung ----------
 function styleStreet(s) {
@@ -527,11 +545,12 @@ $('resetBtn').onclick = () => {
   save(); refreshAll(); startMode();
 };
 
-// Zuletzt genutzte Ortschaft automatisch laden
+// Zuletzt genutzte Ortschaft automatisch laden, danach die Städtenamen
 try {
   const last = localStorage.getItem('strassenlernen:last');
   if (last) { $('town').value = last; $('searchForm').requestSubmit(); }
 } catch (e) {}
+loadCities();
 </script>
 </body>
 </html>

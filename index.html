@@ -750,7 +750,7 @@ function askFind(s) {
   if (target) { target.revealed = false; styleStreet(target); }
   target = s; attempts = 0; answered = false;
   quiz.classList.add('find');
-  quiz.replaceChildren(el('p', 'q', 'Wo ist die'), el('p', 'target', s.name),
+  quiz.replaceChildren(el('p', 'target', s.name),
     el('p', 'hint', 'Tippe auf der Karte auf die Straße.'));
   const reveal = el('button', '', 'Zeigen'); reveal.style.marginTop = '10px';
   reveal.onclick = () => revealTarget(false);

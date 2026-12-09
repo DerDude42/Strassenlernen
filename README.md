@@ -2,7 +2,7 @@
 
 Strassennamen lernen – eine Website, um die Straßennamen einer Ortschaft zu lernen.
 
-- Karte der Ortschaft ohne Straßennamen (OpenStreetMap / CARTO „no labels“)
+- Karte der Ortschaft ohne Straßennamen (Esri-Hintergrundkarte bzw. Luftbild ohne Beschriftung)
 - Straße antippen → sie wird hervorgehoben (Verlauf von wo bis wo)
 - Aus einer Auswahl den richtigen Straßennamen zuordnen
 - Zweiter Modus: Name wird angezeigt, Straße auf der Karte finden
@@ -10,4 +10,4 @@ Strassennamen lernen – eine Website, um die Straßennamen einer Ortschaft zu l
 
 Einfach `index.html` im Browser öffnen oder über GitHub Pages aufrufen.
 
-Kartendaten © OpenStreetMap-Mitwirkende (ODbL), Karte © CARTO, Straßen über die Overpass-API.
+Kartendaten © OpenStreetMap-Mitwirkende (ODbL), Hintergrundkarte © Esri, Straßen über die Overpass-API.

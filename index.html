@@ -39,7 +39,7 @@
   .opts button{text-align:left}
   .opts button.ok{background:var(--ok);border-color:var(--ok);color:#fff}
   .opts button.bad{background:var(--bad);border-color:var(--bad);color:#fff}
-  .fb{margin:10px 0 0;font-weight:600}
+  .fb{margin:10px 0 0;font-weight:600;white-space:pre-line;word-break:break-word}
   .fb.ok{color:var(--ok)} .fb.bad{color:var(--bad)}
   .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
   .settings{display:flex;flex-direction:column;gap:8px;font-size:14px;color:var(--muted)}
@@ -96,14 +96,19 @@
       <label><input type="checkbox" id="showLabels" checked> Namen gelernter Straßen zeigen</label>
     </div>
 
-    <p class="small">Kartendaten © OpenStreetMap-Mitwirkende (ODbL), Karte © CARTO. Straßen werden über die Overpass-API geladen.</p>
+    <p class="small">Straßendaten © OpenStreetMap-Mitwirkende (ODbL), geladen über die Overpass-API. Hintergrundkarte © Esri.</p>
   </aside>
 </div>
 <div id="status"></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
-const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+const OVERPASS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter'
+];
 const MAIN_TYPES = 'primary|secondary|tertiary|unclassified|residential|living_street|pedestrian|service|road|primary_link|secondary_link|tertiary_link';
 const PATH_TYPES = 'track|path|footway|cycleway|bridleway|steps';
 
@@ -112,10 +117,15 @@ const quiz = $('quiz');
 
 // ---------- Karte ----------
 const map = L.map('map', { zoomControl: true }).setView([51.1, 10.4], 6);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png', {
-  subdomains: 'abcd', maxZoom: 20,
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>-Mitwirkende &copy; <a href="https://carto.com/">CARTO</a>'
+// Hintergrundkarten ohne Beschriftung, ohne API-Schlüssel (Esri)
+const esriAttr = 'Tiles &copy; Esri — Esri, HERE, Garmin, &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>-Mitwirkende';
+const baseGray = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+  maxNativeZoom: 16, maxZoom: 19, attribution: esriAttr
 }).addTo(map);
+const baseSat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+  maxNativeZoom: 18, maxZoom: 19, attribution: 'Luftbild &copy; Esri, Maxar, Earthstar Geographics'
+});
+L.control.layers({ 'Karte (grau)': baseGray, 'Luftbild': baseSat }, null, { position: 'topright' }).addTo(map);
 const streetLayer = L.layerGroup().addTo(map);
 const labelLayer = L.layerGroup().addTo(map);
 
@@ -155,17 +165,34 @@ function midPoint(s) {
 }
 
 // ---------- Laden ----------
+// Liest die Fehlermeldung aus einer Overpass-Fehlerseite (XML/HTML) heraus
+function overpassErrorText(text) {
+  const doc = new DOMParser().parseFromString(text, 'text/html');
+  const msg = [...doc.querySelectorAll('p, remark')].map(p => p.textContent.trim()).filter(Boolean).join(' ');
+  return (msg || doc.body?.textContent || text).replace(/\s+/g, ' ').trim().slice(0, 200);
+}
+
 async function overpass(q) {
-  let err;
+  const errors = [];
   for (const url of OVERPASS) {
+    const host = new URL(url).host;
     try {
+      status('Lade Straßen … (' + host + ')');
       const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+      const text = await r.text();
+      let data;
+      try { data = JSON.parse(text); }
+      catch (e) { throw new Error((r.ok ? '' : 'HTTP ' + r.status + ': ') + overpassErrorText(text)); }
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      return await r.json();
-    } catch (e) { err = e; }
+      if (data.remark && !(data.elements || []).length) throw new Error(data.remark);
+      return data;
+    } catch (e) {
+      console.warn('Overpass', host, e);
+      errors.push(host + ': ' + (e.message || e));
+    }
   }
-  throw err;
+  throw new Error('Kein Straßendaten-Server hat geantwortet.\n' + errors.join('\n'));
 }
 
 async function loadTown(q) {
@@ -182,7 +209,6 @@ async function loadTown(q) {
   const types = MAIN_TYPES + ($('incPaths').checked ? '|' + PATH_TYPES : '');
   const query = `[out:json][timeout:90];${pre}way${sel}["highway"~"^(${types})$"]["name"];out geom;`;
 
-  status('Lade Straßen …');
   const data = await overpass(query);
   const name = (place.name || place.display_name.split(',')[0]);
   build(data.elements || []);

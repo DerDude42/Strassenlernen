@@ -96,7 +96,7 @@
       <label><input type="checkbox" id="showLabels" checked> Namen gelernter Straßen zeigen</label>
     </div>
 
-    <p class="small">Straßendaten © OpenStreetMap-Mitwirkende (ODbL), geladen über die Overpass-API. Hintergrundkarte © Esri.</p>
+    <p class="small">Straßendaten © OpenStreetMap-Mitwirkende (ODbL), geladen über die Overpass-API. Hintergrundkarte © CARTO bzw. Esri.</p>
   </aside>
 </div>
 <div id="status"></div>
@@ -118,14 +118,40 @@ const quiz = $('quiz');
 // ---------- Karte ----------
 const map = L.map('map', { zoomControl: true }).setView([51.1, 10.4], 6);
 // Hintergrundkarten ohne Beschriftung, ohne API-Schlüssel (Esri)
+// CARTO-Schlüssel (kostenlos, öffentlich sichtbar – bei Bedarf auf carto.com einschränken)
+const CARTO_KEY = 'cb1_5njr_1_8191e55732af8da66f1cd398';
+const cartoAttr = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>-Mitwirkende &copy; <a href="https://carto.com/attributions">CARTO</a>';
+const carto = style => L.tileLayer(`https://basemaps.cartocdn.com/rastertiles/${style}/{z}/{x}/{y}{r}.png?key=${CARTO_KEY}`, {
+  maxZoom: 20, attribution: cartoAttr
+});
+const baseVoyager = carto('voyager_nolabels');
+const baseLight = carto('light_nolabels');
 const esriAttr = 'Tiles &copy; Esri — Esri, HERE, Garmin, &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>-Mitwirkende';
 const baseGray = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
   maxNativeZoom: 16, maxZoom: 19, attribution: esriAttr
-}).addTo(map);
+});
 const baseSat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
   maxNativeZoom: 18, maxZoom: 19, attribution: 'Luftbild &copy; Esri, Maxar, Earthstar Geographics'
 });
-L.control.layers({ 'Karte (grau)': baseGray, 'Luftbild': baseSat }, null, { position: 'topright' }).addTo(map);
+const bases = { 'Voyager (CARTO)': baseVoyager, 'Hell (CARTO)': baseLight, 'Grau (Esri)': baseGray, 'Luftbild (Esri)': baseSat };
+L.control.layers(bases, null, { position: 'topright' }).addTo(map);
+
+// Zuletzt gewählte Hintergrundkarte merken
+let baseName = 'Voyager (CARTO)';
+try { const b = localStorage.getItem('strassenlernen:base'); if (bases[b]) baseName = b; } catch (e) {}
+bases[baseName].addTo(map);
+map.on('baselayerchange', e => { try { localStorage.setItem('strassenlernen:base', e.name); } catch (err) {} });
+
+// Falls CARTO-Kacheln nicht laden (z. B. Schlüssel abgelehnt): automatisch auf Esri ausweichen
+for (const layer of [baseVoyager, baseLight]) {
+  let fails = 0;
+  layer.on('tileerror', () => {
+    if (++fails === 4 && map.hasLayer(layer)) {
+      map.removeLayer(layer); baseGray.addTo(map);
+      console.warn('CARTO-Kacheln laden nicht – Esri wird verwendet.');
+    }
+  });
+}
 const streetLayer = L.layerGroup().addTo(map);
 const labelLayer = L.layerGroup().addTo(map);
 

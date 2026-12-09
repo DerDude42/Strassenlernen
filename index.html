@@ -42,6 +42,16 @@
   .fb{margin:10px 0 0;font-weight:600;white-space:pre-line;word-break:break-word}
   .fb.ok{color:var(--ok)} .fb.bad{color:var(--bad)}
   .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .ac{display:flex;flex-direction:column;gap:6px}
+  .ac .line{display:flex;gap:6px}
+  .ac input{flex:1;min-width:0;padding:8px 10px;border-radius:8px;border:1px solid var(--line);font:inherit}
+  .ac input:focus{outline:2px solid var(--accent);outline-offset:-1px}
+  .ac input.ok{border-color:var(--ok);background:#e9f7ef} .ac input.bad{border-color:var(--bad);background:#fdeef3}
+  .aclist{display:none;border:1px solid var(--line);border-radius:8px;overflow:hidden;max-height:240px;overflow-y:auto}
+  .acitem{padding:7px 10px;cursor:pointer;border-top:1px solid var(--line)}
+  .acitem:first-child{border-top:0}
+  .acitem:hover,.acitem.sel{background:#fff1e8}
+  .acitem b{color:var(--accent)}
   .settings{display:flex;flex-direction:column;gap:8px;font-size:14px;color:var(--muted)}
   .settings select{font:inherit;padding:4px}
   .small{font-size:12px;color:var(--muted)}
@@ -101,7 +111,10 @@
     </div>
 
     <div class="settings">
-      <label>Antwortmöglichkeiten
+      <label>Antwort
+        <select id="answerMode"><option value="choice">Auswahl</option><option value="text">Freie Eingabe</option></select>
+      </label>
+      <label id="optCountLbl">Antwortmöglichkeiten
         <select id="optCount"><option>4</option><option selected>6</option><option>8</option></select>
       </label>
       <label><input type="checkbox" id="incPaths"> Feld-/Fußwege mit Namen</label>
@@ -119,7 +132,6 @@
 const OVERPASS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
-  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter'
 ];
 const MAIN_TYPES = 'primary|secondary|tertiary|unclassified|residential|living_street|pedestrian|service|road|primary_link|secondary_link|tertiary_link';
@@ -221,27 +233,45 @@ function overpassErrorText(text) {
 // Overpass-Anfragen laufen nacheinander (die Server begrenzen gleichzeitige Anfragen pro Nutzer)
 let overpassChain = Promise.resolve();
 let streetLoading = false;
+let placeCtrl = null;   // laufende Ortsnamen-Anfrage (wird für Straßen abgebrochen)
 function overpass(q, quiet = false) {
-  const run = overpassChain.then(() => overpassNow(q, quiet));
+  if (!quiet && placeCtrl) placeCtrl.abort();   // Straßen haben Vorrang
+  const ctrl = new AbortController();
+  if (quiet) placeCtrl = ctrl;
+  const run = overpassChain.then(() => ctrl.signal.aborted
+    ? Promise.reject(new DOMException('abgebrochen', 'AbortError'))
+    : overpassNow(q, quiet, ctrl.signal));
   overpassChain = run.catch(() => {});
   return run;
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-async function overpassNow(q, quiet) {
+// Eine Anfrage mit Zeitlimit; bricht auch ab, wenn das übergeordnete Signal abbricht
+async function fetchTimeout(url, opts, ms, signal) {
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(), ms);
+  const onAbort = () => c.abort();
+  signal?.addEventListener('abort', onAbort);
+  try { return await fetch(url, { ...opts, signal: c.signal }); }
+  finally { clearTimeout(t); signal?.removeEventListener('abort', onAbort); }
+}
+
+async function overpassNow(q, quiet, signal) {
   const errors = [];
-  for (const [i, url] of OVERPASS.entries()) {
+  const opts = { method: 'POST', body: 'data=' + encodeURIComponent(q),
+                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' } };
+  // Zwei Durchgänge über alle Server, dazwischen kurze Pause (Server oft nur kurz überlastet)
+  for (let round = 0; round < 2; round++) {
+   if (round) {
+     if (quiet) break;
+     for (let k = 10; k > 0; k--) { status(`Server ausgelastet – neuer Versuch in ${k} s …`); await sleep(1000); }
+   }
+   for (const [i, url] of OVERPASS.entries()) {
     const host = new URL(url).host;
     try {
-      if (!quiet) status(i ? 'Lade Straßen … (Ausweichserver)' : 'Lade Straßen …');
-      let r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q),
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
-      // Zu viele Anfragen: kurz warten und denselben Server noch einmal versuchen
-      if (r.status === 429 || r.status === 504) {
-        await sleep(3000);
-        r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q),
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
-      }
+      if (signal?.aborted) throw new DOMException('abgebrochen', 'AbortError');
+      if (!quiet) status(i || round ? 'Lade Straßen … (Ausweichserver)' : 'Lade Straßen …');
+      const r = await fetchTimeout(url, opts, quiet ? 25000 : 90000, signal);
       const text = await r.text();
       let data;
       try { data = JSON.parse(text); }
@@ -250,11 +280,16 @@ async function overpassNow(q, quiet) {
       if (data.remark && !(data.elements || []).length) throw new Error(data.remark);
       return data;
     } catch (e) {
+      if (signal?.aborted) throw e;
       console.warn('Overpass', host, e);
-      errors.push(host + ': ' + (e.message || e));
+      errors.push(host + ': ' + (e.name === 'AbortError' ? 'keine Antwort (Zeitlimit)' : (e.message || e)));
     }
+   }
   }
-  throw new Error('Kein Straßendaten-Server hat geantwortet.\n' + errors.join('\n'));
+  console.warn('Overpass: alle Server fehlgeschlagen\n' + errors.join('\n'));
+  const err = new Error('Die Straßendaten-Server sind gerade überlastet.');
+  err.hint = 'Das liegt nicht an dir – die kostenlosen OpenStreetMap-Server sind zeitweise ausgelastet. Versuche es in ein paar Minuten erneut. (Details in der Browser-Konsole)';
+  throw err;
 }
 
 // ---------- Lokale Straßendaten (daten/*.json, per GitHub Action erzeugt) ----------
@@ -377,9 +412,13 @@ function updatePlaces() {
 }
 
 async function loadCities() {
-  const q = `[out:json][timeout:60];node(47.2,5.8,55.1,15.1)["place"="city"]["name"];out;`;
-  try { addPlaces((await overpass(q, true)).elements || []); }
-  catch (e) { console.warn('Städte konnten nicht geladen werden', e); }
+  // Großstädte liegen als Datei vor (daten/staedte.json, per GitHub Action erzeugt)
+  try {
+    const r = await fetch('daten/staedte.json', { cache: 'no-cache' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    addPlaces(d.places.map(p => ({ id: p.id, lat: p.lat, lon: p.lon, tags: { place: p.t, name: p.n } })));
+  } catch (e) { console.warn('Städte konnten nicht geladen werden', e); }
 }
 
 async function loadPlacesInView() {
@@ -461,6 +500,7 @@ function askName(s) {
   if (prev) styleStreet(prev);
   styleStreet(s); showStreet(s);
   quiz.replaceChildren(el('p', 'q', 'Wie heißt die markierte Straße?'));
+  if ($('answerMode').value === 'text') { askNameText(s); return; }
   const opts = el('div', 'opts');
   for (const o of makeOptions(s)) {
     const b = el('button', '', o.name);
@@ -486,6 +526,64 @@ function answer(s, o, btn, opts) {
   next.onclick = nextStreet;
   quiz.append(fb, next);
   save(); refreshAll();
+}
+
+// Freie Eingabe mit Autovervollständigung
+function askNameText(s) {
+  const names = [...new Set(streets.map(x => x.name))].sort((a, b) => a.localeCompare(b, 'de'));
+  const wrap = el('div', 'ac'), line = el('div', 'line'), list = el('div', 'aclist');
+  const inp = document.createElement('input');
+  Object.assign(inp, { type: 'text', placeholder: 'Straßenname eintippen …', autocomplete: 'off', spellcheck: false });
+  inp.setAttribute('autocapitalize', 'off');
+  const check = el('button', 'primary', 'Prüfen');
+  line.append(inp, check); wrap.append(line, list); quiz.append(wrap);
+  let items = [], sel = -1;
+
+  const hide = () => { list.style.display = 'none'; items = []; sel = -1; };
+  function mark(n, v) {               // Treffer im Namen hervorheben
+    const i = norm(n).indexOf(v); const frag = document.createDocumentFragment();
+    if (i < 0 || n.length !== norm(n).length) { frag.append(n); return frag; }
+    frag.append(n.slice(0, i), el('b', '', n.slice(i, i + v.length)), n.slice(i + v.length));
+    return frag;
+  }
+  function render() {
+    const v = norm(inp.value); list.replaceChildren(); sel = -1;
+    if (!v || answered) { hide(); return; }
+    const starts = names.filter(n => norm(n).startsWith(v));
+    const inside = names.filter(n => !norm(n).startsWith(v) && norm(n).includes(v));
+    items = [...starts, ...inside].slice(0, 8);
+    if (items.length === 1 && norm(items[0]) === v) items = [];
+    items.forEach((n, i) => {
+      const it = el('div', 'acitem'); it.append(mark(n, v));
+      it.onmousedown = e => { e.preventDefault(); choose(i); };
+      list.append(it);
+    });
+    list.style.display = items.length ? 'block' : 'none';
+  }
+  function highlight() { [...list.children].forEach((c, i) => c.classList.toggle('sel', i === sel)); list.children[sel]?.scrollIntoView({ block: 'nearest' }); }
+  function choose(i) { inp.value = items[i]; hide(); inp.focus(); }
+  function submit() {
+    if (answered) return;
+    const v = inp.value.trim(); if (!v) { inp.focus(); return; }
+    answered = true; hide(); inp.disabled = true; check.remove();
+    const ok = norm(v) === norm(s.name);
+    const fb = el('p', 'fb ' + (ok ? 'ok' : 'bad'), ok ? 'Richtig!' : 'Leider falsch – richtig ist ' + s.name + '.');
+    inp.classList.add(ok ? 'ok' : 'bad');
+    if (ok) { state.right++; state.solved.add(s.name); } else { state.wrong++; state.solved.delete(s.name); }
+    const next = el('button', 'primary', 'Weiter'); next.style.marginTop = '8px'; next.onclick = nextStreet;
+    quiz.append(fb, next); next.focus();
+    save(); refreshAll();
+  }
+  inp.oninput = render;
+  inp.onblur = () => setTimeout(hide, 150);
+  inp.onkeydown = e => {
+    if (e.key === 'ArrowDown' && items.length) { sel = (sel + 1) % items.length; highlight(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp' && items.length) { sel = (sel - 1 + items.length) % items.length; highlight(); e.preventDefault(); }
+    else if (e.key === 'Enter') { e.preventDefault(); if (sel >= 0) choose(sel); else submit(); }
+    else if (e.key === 'Escape') hide();
+  };
+  check.onclick = submit;
+  setTimeout(() => inp.focus({ preventScroll: true }), 50);
 }
 
 // ---------- Modus: Straße finden ----------
@@ -571,13 +669,21 @@ $('searchForm').onsubmit = async e => {
   catch (err) {
     status('');
     quiz.replaceChildren(el('p', 'fb bad', 'Fehler: ' + (err.message || err)),
-      el('p', 'hint', 'Prüfe die Schreibweise oder versuche es in einer Minute erneut (die Kartendienste begrenzen Anfragen).'));
+      el('p', 'hint', err.hint || 'Prüfe die Schreibweise oder versuche es in einer Minute erneut (die Kartendienste begrenzen Anfragen).'));
   }
 };
 $('tabClick').onclick = () => setMode('click');
 $('tabFind').onclick = () => setMode('find');
 $('nextBtn').onclick = nextStreet;
 $('showLabels').onchange = updateLabels;
+try { const m = localStorage.getItem('strassenlernen:answer'); if (m) $('answerMode').value = m; } catch (e) {}
+const syncAnswerMode = () => { $('optCountLbl').style.display = $('answerMode').value === 'text' ? 'none' : ''; };
+syncAnswerMode();
+$('answerMode').onchange = () => {
+  try { localStorage.setItem('strassenlernen:answer', $('answerMode').value); } catch (e) {}
+  syncAnswerMode();
+  if (mode === 'click' && current && !answered) askName(current);
+};
 $('resetBtn').onclick = () => {
   if (!streets.length) return;
   state.solved.clear(); state.right = 0; state.wrong = 0;

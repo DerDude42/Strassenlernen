@@ -58,18 +58,35 @@ jobs:
           test "$N" -ge 20
           ls -l daten/engstingen.json
 
+      - name: Großstädte in Deutschland laden (für Ortsnamen beim Herauszoomen)
+        run: |
+          set -euo pipefail
+          QUERY='[out:json][timeout:120];area["ISO3166-1"="DE"]["admin_level"="2"]->.de;node(area.de)["place"="city"]["name"];out;'
+          for url in https://overpass-api.de/api/interpreter https://overpass.private.coffee/api/interpreter https://overpass.kumi.systems/api/interpreter; do
+            if curl -sf --retry 2 --retry-delay 20 -m 300 -A 'strassenlernen (GitHub Action)' \
+                 --data-urlencode "data=${QUERY}" "$url" -o cities.json && jq -e '.elements | length > 50' cities.json >/dev/null; then
+              break
+            fi
+            rm -f cities.json
+          done
+          test -f cities.json
+          jq -c '
+            def r: (. * 1000000 | round) / 1000000;
+            { source: "© OpenStreetMap-Mitwirkende, ODbL",
+              places: [ .elements[] | { id, n: (.tags["name:de"] // .tags.name), t: "city", lat: (.lat | r), lon: (.lon | r) } ] }' \
+            cities.json > daten/staedte.json
+          echo "Städte: $(jq '.places | length' daten/staedte.json)"
+
       - name: Ins Repo schreiben
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898+github-actions[bot]@users.noreply.github.com'
-          # nur committen, wenn sich mehr als das Datum geändert hat
-          if git diff --quiet -- daten/engstingen.json 2>/dev/null && git ls-files --error-unmatch daten/engstingen.json >/dev/null 2>&1; then
-            echo "Keine Änderungen."; exit 0
-          fi
+          # Datum nicht mitzählen: wenn sich sonst nichts geändert hat, alte Datei behalten
           if git ls-files --error-unmatch daten/engstingen.json >/dev/null 2>&1 && \
              [ "$(git show HEAD:daten/engstingen.json | jq -c 'del(.updated)')" = "$(jq -c 'del(.updated)' daten/engstingen.json)" ]; then
-            echo "Nur das Datum hat sich geändert – kein Commit."; exit 0
+            git checkout -- daten/engstingen.json
           fi
-          git add daten/engstingen.json
-          git commit -m "Straßendaten Engstingen aktualisiert"
+          git add daten/engstingen.json daten/staedte.json
+          if git diff --cached --quiet; then echo "Keine Änderungen."; exit 0; fi
+          git commit -m "Straßendaten aktualisiert"
           git push

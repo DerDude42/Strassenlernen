@@ -37,6 +37,7 @@ HIGHWAYS = set(('primary secondary tertiary unclassified residential living_stre
 PLACES = {'city', 'town', 'village', 'suburb', 'quarter', 'hamlet', 'neighbourhood'}
 TEIL_PLACES = PLACES - {'city', 'town'}
 DORF = {'village', 'hamlet'}                       # eigenständige Dörfer und Weiler
+PATHS = {'track', 'path', 'footway', 'cycleway', 'bridleway', 'steps'}
 MIN_TEIL = 3         # Teilorte mit weniger Straßennamen gelten als Einzelhof          # als Fläche gezeichnete Orte, die Teilorte sind
 LANDUSE = {'residential', 'commercial', 'industrial', 'retail', 'farmyard'}
 ADDR_KEYS = ('addr:suburb', 'addr:hamlet', 'addr:district', 'addr:place')
@@ -261,13 +262,21 @@ def assign_teilorte(gem, ways, places, teilflaechen, addr, landuse, stats):
         # 4.
         r['t'] = nearest_place(mid, pl)['n']; stats['mitte'] += 1
 
-    # Einzelhöfe/Mini-Weiler (weniger als MIN_TEIL Straßennamen) dem umgebenden Ortsteil zuschlagen
+    # Einzelhöfe/Mini-Weiler (weniger als MIN_TEIL Straßennamen ohne Feld-/Fußwege) dem umgebenden
+    # Ortsteil zuschlagen: der Ortschaft, in deren Grenze sie liegen, sonst dem nächsten größeren Ort
     names = defaultdict(set)
     for r in ways:
-        names[r['t']].add(r['n'])
+        if r['h'] not in PATHS:
+            names[r['t']].add(r['n'])
+    big = {t for t, v in names.items() if len(v) >= MIN_TEIL}
+    big_places = [p for p in pl if p['n'] in big]
     for r in ways:
-        if len(names[r['t']]) < MIN_TEIL and r.get('ortschaft'):
-            r['t'] = r['ortschaft']; stats['hof→ortschaft'] += 1
+        if r['t'] not in big:
+            if r.get('ortschaft'):
+                r['t'] = r['ortschaft']
+            elif big_places:
+                r['t'] = nearest_place(r['mid'], big_places)['n']
+            stats['hof→ortsteil'] += 1
         r.pop('ortschaft', None)
 
 

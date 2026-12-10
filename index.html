@@ -524,11 +524,13 @@ async function loadPostcode(plz, wanted) {
 }
 
 // ---------- Gemeinde aus den lokalen Daten laden (optional nur ein Teilort) ----------
+let autoLoad = false;   // true beim automatischen Laden des zuletzt gelernten Orts: keine Auswahl zeigen
 async function loadGemeinde(entry, teil) {
   choosing = false;
   const d = await loadLocalData([entry]);
   const gname = gemName(entry);
-  if (!teil) return finishTown(gname, d.ways, d.info);
+  if (!teil && autoLoad) return finishTown(gname, d.ways, d.info);
+  // ohne Teilort: Auswahl der Teilorte zeigen (bei nur einem Teilort wird direkt geladen)
   chooseTeil({ ...d, wanted: teil, title: gname, inputValue: gname,
                nameFor: t => t ? `${t} (${gname})` : gname });
 }
@@ -1030,7 +1032,11 @@ $('resetBtn').onclick = () => {
 // Zuletzt genutzte Ortschaft automatisch laden, danach die Städtenamen
 try {
   const last = localStorage.getItem('strassenlernen:last');
-  if (last) { $('town').value = last; $('searchForm').requestSubmit(); }
+  if (last) {
+    $('town').value = last;
+    autoLoad = true;
+    loadTown(last).catch(showError).finally(() => { autoLoad = false; });
+  }
   else if (isMobile()) openPanel();
 } catch (e) {}
 loadCities();

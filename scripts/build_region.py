@@ -12,7 +12,9 @@ Ausgabe (im Zielordner, z. B. daten/):
   index.json                    Suchindex: Stand, Gemeinden mit Landkreis, Datei, PLZ, Teilort-Namen
 
 Teilort einer Straße, in dieser Rangfolge:
-  1. grenze   – Ortsteil-/Stadtteilgrenze (admin_level 9/10) oder als Fläche gezeichneter Ort (place=*)
+  1. grenze   – Ortsteil-/Stadtteilgrenze (admin_level 9/10) oder als Fläche gezeichneter Ort (place=*);
+                liegen in der Grenze mehrere Dörfer/Weiler (Ortschaft aus mehreren Dörfern), wird
+                innerhalb davon nach Siedlung bzw. nächstem Dorf aufgeteilt
   2. adresse  – Hausnummern mit Teilort-Angabe (addr:suburb/hamlet/district/place) an derselben Straße in der Nähe
   3. siedlung – zusammenhängende bebaute Fläche (landuse) mit genau einem Ort darin
                 bzw. nächster Ort innerhalb dieser Siedlung
@@ -33,7 +35,8 @@ from shapely.strtree import STRtree
 HIGHWAYS = set(('primary secondary tertiary unclassified residential living_street pedestrian service road '
                 'primary_link secondary_link tertiary_link track path footway cycleway bridleway steps').split())
 PLACES = {'city', 'town', 'village', 'suburb', 'quarter', 'hamlet', 'neighbourhood'}
-TEIL_PLACES = PLACES - {'city', 'town'}          # als Fläche gezeichnete Orte, die Teilorte sind
+TEIL_PLACES = PLACES - {'city', 'town'}
+DORF = {'village', 'hamlet'}                       # eigenständige Dörfer und Weiler          # als Fläche gezeichnete Orte, die Teilorte sind
 LANDUSE = {'residential', 'commercial', 'industrial', 'retail', 'farmyard'}
 ADDR_KEYS = ('addr:suburb', 'addr:hamlet', 'addr:district', 'addr:place')
 ROUND = 5            # Nachkommastellen der Koordinaten (5 ≈ 1 m)
@@ -191,10 +194,17 @@ def assign_teilorte(gem, ways, places, teilflaechen, addr, landuse, stats):
         ftree = STRtree([g for _, g in flaechen])
         fareas = [g.area for _, g in flaechen]
 
+        # Dörfer/Weiler je Fläche: eine Ortschaft (z. B. Kirchen bei Ehingen) umfasst oft mehrere
+        fdoerfer = [[p for p in pl if p['t'] in DORF and g.contains(Point(p['lon'], p['lat']))]
+                    for _, g in flaechen]
+
         def find_flaeche(pt):
             # bei verschachtelten Grenzen (z. B. Kernstadt > Stadtteil) die kleinste, also feinste nehmen
             hits = ftree.query(pt, predicate='intersects')
-            return flaechen[min(hits, key=lambda i: fareas[i])][0] if len(hits) else None
+            if not len(hits):
+                return None, []
+            i = min(hits, key=lambda i: fareas[i])
+            return flaechen[i][0], fdoerfer[i]
 
     # 2. Adressen: Punkte mit Straßennamen und Teilort
     if addr:
@@ -212,13 +222,28 @@ def assign_teilorte(gem, ways, places, teilflaechen, addr, landuse, stats):
                 siedl_places.append(inside)
     stree = STRtree(siedl) if siedl else None
 
+    def find_siedlung(pt):
+        if stree is None:
+            return None
+        hit = stree.query(pt, predicate='intersects')
+        if len(hit):
+            return siedl_places[hit[0]]
+        # außerhalb: nächste Siedlung, wenn nicht weiter als 300 m entfernt
+        i = stree.nearest(pt)
+        return siedl_places[i] if siedl[i].distance(pt) < 300 * M else None
+
     for r in ways:
         mid = r['mid']
         # 1.
         if find_flaeche:
-            n = find_flaeche(mid)
+            n, doerfer = find_flaeche(mid)
             if n:
-                r['t'] = n; stats['grenze'] += 1; continue
+                if len(doerfer) <= 1:
+                    r['t'] = n; stats['grenze'] += 1; continue
+                # Ortschaft mit mehreren Dörfern: Siedlung mit genau einem dieser Dörfer, sonst nächstes Dorf
+                cand = [p for p in (find_siedlung(mid) or []) if p in doerfer]
+                p = cand[0] if len(cand) == 1 else nearest_place(mid, doerfer)
+                r['t'] = p['n']; stats['grenze+dorf'] += 1; continue
         # 2.
         if addr:
             votes = Counter(addr[i][3] for i in atree.query(r['line'].buffer(ADDR_RADIUS), predicate='intersects')
@@ -228,17 +253,10 @@ def assign_teilorte(gem, ways, places, teilflaechen, addr, landuse, stats):
                 if c >= 0.7 * sum(votes.values()):
                     r['t'] = best; stats['adresse'] += 1; continue
         # 3.
-        if stree is not None:
-            hit = [i for i in stree.query(mid, predicate='intersects')]
-            if not hit:
-                # außerhalb: nächste Siedlung, wenn nicht weiter als 300 m entfernt
-                i = stree.nearest(mid)
-                if siedl[i].distance(mid) < 300 * M:
-                    hit = [i]
-            if hit:
-                cand = siedl_places[hit[0]]
-                p = cand[0] if len(cand) == 1 else nearest_place(mid, cand)
-                r['t'] = p['n']; stats['siedlung'] += 1; continue
+        cand = find_siedlung(mid)
+        if cand:
+            p = cand[0] if len(cand) == 1 else nearest_place(mid, cand)
+            r['t'] = p['n']; stats['siedlung'] += 1; continue
         # 4.
         r['t'] = nearest_place(mid, pl)['n']; stats['mitte'] += 1
 

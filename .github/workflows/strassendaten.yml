@@ -1,7 +1,7 @@
 name: Straßendaten aktualisieren
 
-# Lädt die Straßen (mit Namen) und Ortsnamen der Gemeinde Engstingen aus
-# OpenStreetMap (Overpass-API) und legt sie als daten/engstingen.json ab.
+# Lädt den Baden-Württemberg-Auszug von OpenStreetMap (Geofabrik), teilt ihn in eine
+# Datei pro Gemeinde auf (daten/bw/*.json) und schreibt den Suchindex daten/index.json.
 on:
   workflow_dispatch:          # manuell starten: Reiter "Actions" -> "Run workflow"
   schedule:
@@ -9,56 +9,50 @@ on:
   push:
     paths:
       - '.github/workflows/strassendaten.yml'
+      - 'scripts/build_region.py'
 
 permissions:
   contents: write
 
+concurrency:
+  group: strassendaten
+  cancel-in-progress: false
+
 jobs:
   update:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
-      - name: Daten von Overpass laden
+      - name: Werkzeuge installieren
         run: |
-          set -euo pipefail
-          TYPES='primary|secondary|tertiary|unclassified|residential|living_street|pedestrian|service|road|primary_link|secondary_link|tertiary_link|track|path|footway|cycleway|bridleway|steps'
-          QUERY="[out:json][timeout:180];
-          area[\"boundary\"=\"administrative\"][\"admin_level\"=\"8\"][\"name\"=\"Engstingen\"]->.a;
-          way(area.a)[\"highway\"~\"^(${TYPES})\$\"][\"name\"];
-          out geom;
-          node(area.a)[\"place\"][\"name\"];
-          out;"
-          for url in https://overpass-api.de/api/interpreter https://overpass.private.coffee/api/interpreter https://overpass.kumi.systems/api/interpreter; do
-            echo "Versuche $url"
-            if curl -sf --retry 2 --retry-delay 20 -m 300 -A 'strassenlernen (GitHub Action)' \
-                 --data-urlencode "data=${QUERY}" "$url" -o raw.json && jq -e '.elements | length > 0' raw.json >/dev/null; then
-              break
-            fi
-            rm -f raw.json
-          done
-          test -f raw.json
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq osmium-tool
+          pip install -q osmium shapely
 
-      - name: In kompaktes Format umwandeln
+      - name: OSM-Auszug Baden-Württemberg laden
         run: |
-          set -euo pipefail
-          jq -c --arg updated "$(date -u +%Y-%m-%d)" '
-            def r: (. * 1000000 | round) / 1000000;
-            {
-              name: "Engstingen",
-              updated: $updated,
-              source: "© OpenStreetMap-Mitwirkende, ODbL",
-              streets: [ .elements[] | select(.type == "way" and .geometry)
-                         | { n: .tags.name, h: .tags.highway, g: [ .geometry[] | [ (.lat | r), (.lon | r) ] ] } ],
-              places:  [ .elements[] | select(.type == "node")
-                         | { id, n: (.tags["name:de"] // .tags.name), t: .tags.place, lat: (.lat | r), lon: (.lon | r) } ]
-            }' raw.json > daten/engstingen.json
-          N=$(jq '[.streets[].n] | unique | length' daten/engstingen.json)
-          echo "Straßen mit Namen: $N"
-          test "$N" -ge 20
-          ls -l daten/engstingen.json
+          curl -sfL --retry 3 --retry-delay 30 -o bw.osm.pbf \
+            https://download.geofabrik.de/europe/germany/baden-wuerttemberg-latest.osm.pbf
+          ls -lh bw.osm.pbf
+
+      - name: Nur Straßen, Grenzen und Orte behalten
+        run: |
+          osmium tags-filter bw.osm.pbf w/highway r/boundary=administrative,postal_code n/place \
+            -o gefiltert.osm.pbf --overwrite
+          ls -lh gefiltert.osm.pbf
+          rm bw.osm.pbf
+
+      - name: In Gemeinde-Dateien aufteilen
+        run: |
+          python3 scripts/build_region.py gefiltert.osm.pbf daten --prefix bw --land "Baden-Württemberg"
+          rm -f daten/engstingen.json
+          du -sh daten/bw
+          ls daten/bw | wc -l
 
       - name: Großstädte in Deutschland laden (für Ortsnamen beim Herauszoomen)
+        continue-on-error: true
         run: |
           set -euo pipefail
           QUERY='[out:json][timeout:120];area["ISO3166-1"="DE"]["admin_level"="2"]->.de;node(area.de)["place"="city"]["name"];out;'
@@ -81,12 +75,11 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898+github-actions[bot]@users.noreply.github.com'
-          # Datum nicht mitzählen: wenn sich sonst nichts geändert hat, alte Datei behalten
-          if git ls-files --error-unmatch daten/engstingen.json >/dev/null 2>&1 && \
-             [ "$(git show HEAD:daten/engstingen.json | jq -c 'del(.updated)')" = "$(jq -c 'del(.updated)' daten/engstingen.json)" ]; then
-            git checkout -- daten/engstingen.json
+          git add -A daten
+          # Hat sich nur das Datum im Index geändert? Dann nichts committen.
+          if git diff --cached --quiet -- daten/bw daten/staedte.json && \
+             [ "$(git show HEAD:daten/index.json 2>/dev/null | jq -c 'del(.updated)')" = "$(jq -c 'del(.updated)' daten/index.json)" ]; then
+            echo "Keine inhaltlichen Änderungen."; exit 0
           fi
-          git add daten/engstingen.json daten/staedte.json
-          if git diff --cached --quiet; then echo "Keine Änderungen."; exit 0; fi
-          git commit -m "Straßendaten aktualisiert"
+          git commit -q -m "Straßendaten Baden-Württemberg aktualisiert"
           git push

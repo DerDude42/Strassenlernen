@@ -357,54 +357,70 @@ async function getLocalIndex() {
   if (localIndex) return localIndex;
   try {
     const r = await fetch('daten/index.json', { cache: 'no-cache' });
-    localIndex = r.ok ? await r.json() : [];
-  } catch (e) { localIndex = []; }
+    const j = r.ok ? await r.json() : [];
+    localIndex = Array.isArray(j) ? { updated: null, gemeinden: j } : j;   // altes Format: nur Liste
+  } catch (e) { localIndex = { updated: null, gemeinden: [] }; }
   return localIndex;
 }
 
-async function loadLocal(entry) {
+// Lädt eine oder mehrere Gemeinde-Dateien und fügt sie zusammen
+async function loadLocalData(entries) {
   status('Lade Straßen …');
-  const r = await fetch('daten/' + entry.file, { cache: 'no-cache' });
-  if (!r.ok) throw new Error('lokale Datei fehlt (HTTP ' + r.status + ')');
-  const d = await r.json();
+  const idx = await getLocalIndex();
   const allowed = new RegExp('^(' + MAIN_TYPES + ($('incPaths').checked ? '|' + PATH_TYPES : '') + ')$');
-  const elements = d.streets.filter(w => allowed.test(w.h))
-    .map(w => ({ tags: { name: w.n }, geometry: w.g.map(([lat, lon]) => ({ lat, lon })) }));
-  const places = (d.places || []).map(p => ({ id: p.id, lat: p.lat, lon: p.lon, tags: { place: p.t, name: p.n } }));
+  const ways = [], places = [];
+  let updated = idx.updated;
+  for (const d of await Promise.all(entries.map(async e => {
+    const r = await fetch('daten/' + e.file);
+    if (!r.ok) throw new Error('lokale Datei fehlt (HTTP ' + r.status + ')');
+    return r.json();
+  }))) {
+    updated = updated || d.updated;
+    for (const w of d.streets) if (allowed.test(w.h))
+      ways.push({ tags: { name: w.n }, p: w.p, geometry: w.g.map(([lat, lon]) => ({ lat, lon })) });
+    for (const p of d.places || [])
+      places.push({ id: p.id, lat: p.lat, lon: p.lon, p: p.p, tags: { place: p.t, name: p.n } });
+  }
   addPlaces(places);
-  return { name: d.name || entry.name, elements, places, info: 'Lokale Straßendaten, Stand ' + (d.updated || '?') };
+  return { ways, places, info: 'Lokale Straßendaten, Stand ' + (updated || '?') };
 }
 
-// ---------- Suche per Postleitzahl mit Auswahl des Teilorts ----------
+// Anzeigename einer Gemeinde (bei gleichnamigen Gemeinden mit Landkreis)
+function gemName(entry) {
+  const same = localIndex.gemeinden.filter(e => e.name === entry.name).length;
+  return same > 1 && entry.kreis ? `${entry.name}, ${entry.kreis}` : entry.name;
+}
+
+// ---------- Auswahllisten (Gemeinde / Teilort) ----------
 const TEILORT_TYPES = ['city', 'town', 'village', 'suburb', 'quarter', 'hamlet', 'neighbourhood'];
 const TEIL_COLORS = ['#e8590c', '#1c7ed6', '#2f9e44', '#ae3ec9', '#f08c00', '#0c8599', '#d6336c', '#5c940d', '#6741d9', '#868e96'];
-let choosing = false;   // true, solange die Teilort-Auswahl offen ist
+let choosing = false;   // true, solange eine Auswahl offen ist
 
-async function loadPostcode(plz, wanted) {
-  let ways = null, places = [], info = '';
-  // 1. lokale Daten (daten/index.json, Feld "plz")
-  const entry = (await getLocalIndex()).find(e => (e.plz || []).includes(plz));
-  if (entry) {
-    try { const loc = await loadLocal(entry); ways = loc.elements; places = loc.places; info = loc.info; }
-    catch (e) { console.warn('Lokale Daten nicht nutzbar, frage Overpass', e); }
-  }
-  // 2. sonst live: PLZ-Gebiet aus OpenStreetMap
-  if (!ways) {
-    const types = MAIN_TYPES + ($('incPaths').checked ? '|' + PATH_TYPES : '');
-    const q = `[out:json][timeout:90];area["boundary"="postal_code"]["postal_code"="${plz}"]->.p;` +
-      `way(area.p)["highway"~"^(${types})$"]["name"];out geom;` +
-      `node(area.p)["place"~"^(${TEILORT_TYPES.join('|')})$"]["name"];out;`;
-    streetLoading = true;
-    let data;
-    try { data = await overpass(q); } finally { streetLoading = false; }
-    ways = (data.elements || []).filter(e => e.type === 'way' && e.geometry && e.tags?.name);
-    places = (data.elements || []).filter(e => e.type === 'node');
-    addPlaces(places);
-    info = 'Straßendaten live von der Overpass-API';
-    if (!ways.length) throw new Error('Zur PLZ ' + plz + ' wurden keine Straßen gefunden.');
-  }
+function clearStreets() {
+  streetLayer.clearLayers(); labelLayer.clearLayers();
+  streets = []; current = target = null; updateProgress();
+}
 
-  // Jeden Straßenabschnitt dem nächstgelegenen Teilort zuordnen
+// Einfache Auswahl (z. B. mehrere Gemeinden gleichen Namens)
+function showChoice(title, items) {
+  choosing = true; clearStreets(); status('');
+  const opts = el('div', 'opts teil');
+  for (const it of items) {
+    const b = el('button'); b.append(el('span', '', it.label));
+    if (it.sub) b.append(el('span', 'cnt', it.sub));
+    b.onclick = () => run(it.action);
+    opts.append(b);
+  }
+  quiz.classList.remove('find');
+  quiz.replaceChildren(el('p', 'q', title), opts);
+}
+async function run(fn) {
+  try { await fn(); }
+  catch (err) { showError(err); }
+}
+
+// Straßen dem nächstgelegenen Teilort zuordnen; dann Teilort wählen lassen (oder direkt "wanted" laden)
+function chooseTeil({ ways, places, info, wanted, title, nameFor, inputValue }) {
   const teile = places.filter(p => TEILORT_TYPES.includes(p.tags?.place) && p.tags?.name);
   const k = Math.cos(ways[0].geometry[0].lat * Math.PI / 180);
   for (const w of ways) {
@@ -422,67 +438,130 @@ async function loadPostcode(plz, wanted) {
 
   const finish = t => {
     choosing = false;
-    return finishTown(t ? `${plz} ${t}` : plz, t ? ways.filter(w => w.teil === t) : ways, info);
+    return finishTown(nameFor(t), t ? ways.filter(w => w.teil === t) : ways, info);
   };
   if (wanted) {
     if (/^\(?alle/i.test(wanted)) return finish(null);
     const t = names.find(n => norm(n) === norm(wanted));
     if (t) return finish(t);
   }
-  if (names.length <= 1) return finish(names[0] || null);
+  if (names.length <= 1) return finish(null);
 
   // Vorschau: Straßen je Teilort farbig, dazu Auswahl im Seitenbereich
-  choosing = true;
-  streetLayer.clearLayers(); labelLayer.clearLayers();
-  streets = []; current = target = null; updateProgress();
+  choosing = true; clearStreets();
   const color = new Map(names.map((n, i) => [n, TEIL_COLORS[i % TEIL_COLORS.length]]));
   const lines = new Map(names.map(n => [n, []]));
   for (const w of ways) if (w.teil) lines.get(w.teil).push(w.geometry.map(p => [p.lat, p.lon]));
   const polys = new Map();
   for (const n of names) {
     const pl = L.polyline(lines.get(n), { color: color.get(n), weight: 4, opacity: .85 }).addTo(streetLayer);
-    pl.on('click', () => finish(n));
+    pl.on('click', () => run(() => finish(n)));
     polys.set(n, pl);
   }
   map.fitBounds(L.featureGroup([...polys.values()]).getBounds(), { padding: [20, 20] });
   status('');
   $('sourceText').textContent = info;
-  $('town').value = plz;
+  $('town').value = inputValue;
 
   const opts = el('div', 'opts teil');
   for (const n of names) {
     const b = el('button'); const dot = el('span', 'dot'); dot.style.background = color.get(n);
     b.append(dot, el('span', '', n), el('span', 'cnt', counts.get(n).size + ' Straßen'));
-    b.onclick = () => finish(n);
+    b.onclick = () => run(() => finish(n));
     b.onmouseenter = () => polys.forEach((pl, m) => pl.setStyle({ opacity: m === n ? 1 : .2, weight: m === n ? 6 : 4 }));
     b.onmouseleave = () => polys.forEach(pl => pl.setStyle({ opacity: .85, weight: 4 }));
     opts.append(b);
   }
-  const all = el('button', '', 'Alle Teilorte zusammen'); all.onclick = () => finish(null);
+  const all = el('button', '', 'Alle Teilorte zusammen'); all.onclick = () => run(() => finish(null));
   opts.append(all);
   quiz.classList.remove('find');
-  quiz.replaceChildren(el('p', 'q', `PLZ ${plz}: Welchen Teilort möchtest du lernen?`),
+  quiz.replaceChildren(el('p', 'q', `${title}: Welchen Teilort möchtest du lernen?`),
     el('p', 'hint', 'Tippe auf einen Teilort – auch direkt auf der Karte möglich.'), opts);
   quiz.querySelector('.hint').style.marginBottom = '8px';
 }
 
+// ---------- Suche per Postleitzahl ----------
+async function loadPostcode(plz, wanted) {
+  let ways = null, places = [], info = '';
+  // 1. lokale Daten: alle Gemeinden, in denen die PLZ vorkommt
+  const entries = (await getLocalIndex()).gemeinden.filter(e => (e.plz || []).includes(plz));
+  if (entries.length) {
+    try {
+      const d = await loadLocalData(entries);
+      const inPlz = x => x.p === plz;
+      ways = d.ways.some(inPlz) ? d.ways.filter(inPlz) : d.ways;
+      places = d.places.some(inPlz) ? d.places.filter(inPlz) : d.places;
+      info = d.info;
+    } catch (e) { console.warn('Lokale Daten nicht nutzbar, frage Overpass', e); ways = null; }
+  }
+  // 2. sonst live: PLZ-Gebiet aus OpenStreetMap
+  if (!ways) {
+    const types = MAIN_TYPES + ($('incPaths').checked ? '|' + PATH_TYPES : '');
+    const q = `[out:json][timeout:90];area["boundary"="postal_code"]["postal_code"="${plz}"]->.p;` +
+      `way(area.p)["highway"~"^(${types})$"]["name"];out geom;` +
+      `node(area.p)["place"~"^(${TEILORT_TYPES.join('|')})$"]["name"];out;`;
+    streetLoading = true;
+    let data;
+    try { data = await overpass(q); } finally { streetLoading = false; }
+    ways = (data.elements || []).filter(e => e.type === 'way' && e.geometry && e.tags?.name);
+    places = (data.elements || []).filter(e => e.type === 'node');
+    addPlaces(places);
+    info = 'Straßendaten live von der Overpass-API';
+  }
+  if (!ways.length) throw new Error('Zur PLZ ' + plz + ' wurden keine Straßen gefunden.');
+  chooseTeil({ ways, places, info, wanted, title: 'PLZ ' + plz, inputValue: plz,
+               nameFor: t => t ? `${plz} ${t}` : plz });
+}
+
+// ---------- Gemeinde aus den lokalen Daten laden (optional nur ein Teilort) ----------
+async function loadGemeinde(entry, teil) {
+  choosing = false;
+  const d = await loadLocalData([entry]);
+  const gname = gemName(entry);
+  if (!teil) return finishTown(gname, d.ways, d.info);
+  chooseTeil({ ...d, wanted: teil, title: gname, inputValue: gname,
+               nameFor: t => t ? `${t} (${gname})` : gname });
+}
+
 async function loadTown(q) {
+  q = q.trim();
   // Postleitzahl (optional mit Teilort, z. B. "72829 Kohlstetten")
-  const pm = q.trim().match(/^(\d{5})(?:\s+(.+))?$/);
+  const pm = q.match(/^(\d{5})(?:\s+(.+))?$/);
   if (pm) return loadPostcode(pm[1], pm[2]);
   choosing = false;
 
-  // Zuerst lokale Daten versuchen (schnell, ohne Overpass)
-  const entry = (await getLocalIndex()).find(e => [e.name, ...(e.aliases || [])].some(a => norm(a) === norm(q)));
-  // Teilort-Name aus lokalen Daten (z. B. "Kohlstetten") -> direkt diesen Teilort laden
-  if (entry && entry.plz?.length && norm(entry.name) !== norm(q)) return loadPostcode(entry.plz[0], q.trim());
-  if (entry) {
-    try {
-      const loc = await loadLocal(entry);
-      return finishTown(loc.name, loc.elements, loc.info);
-    } catch (e) { console.warn('Lokale Daten nicht nutzbar, frage Overpass', e); }
+  const idx = (await getLocalIndex()).gemeinden;
+  if (idx.length) {
+    // "Teilort (Gemeinde)" bzw. "Teilort (Gemeinde, Landkreis)"
+    const tm = q.match(/^(.+?)\s*\((.+)\)$/);
+    if (tm) {
+      const [g, kreis] = tm[2].split(/,\s*/);
+      const e = idx.find(e => norm(e.name) === norm(g) && (!kreis || norm(e.kreis) === norm(kreis)));
+      if (e) return loadGemeinde(e, tm[1]);
+    }
+    // "Gemeinde, Landkreis"
+    const km = q.match(/^(.+?),\s*(.+)$/);
+    if (km) {
+      const e = idx.find(e => norm(e.name) === norm(km[1]) && norm(e.kreis) === norm(km[2]));
+      if (e) return loadGemeinde(e, null);
+    }
+    // Gemeindename
+    const byName = idx.filter(e => norm(e.name) === norm(q));
+    if (byName.length === 1) return loadGemeinde(byName[0], null);
+    if (byName.length > 1) {
+      return showChoice(`Es gibt ${byName.length} Gemeinden „${byName[0].name}“ – welche meinst du?`,
+        byName.map(e => ({ label: e.name, sub: e.kreis, action: () => loadGemeinde(e, null) })));
+    }
+    // Teilort-Name (z. B. "Kohlstetten")
+    const byTeil = idx.filter(e => (e.aliases || []).some(a => norm(a) === norm(q)));
+    if (byTeil.length === 1) return loadGemeinde(byTeil[0], q);
+    if (byTeil.length > 1) {
+      return showChoice(`„${q}“ gibt es mehrfach – welchen Ort meinst du?`,
+        byTeil.map(e => ({ label: `${q} (${e.name})`, sub: e.kreis, action: () => loadGemeinde(e, q) })));
+    }
   }
 
+  // Nicht in den lokalen Daten: live über Nominatim + Overpass
   status('Suche Ortschaft …');
   const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=de&countrycodes=de&q=' + encodeURIComponent(q));
   const res = (await r.json()).filter(p => DE_BOUNDS.contains([+p.lat, +p.lon]));
@@ -825,16 +904,18 @@ function setMode(m) {
 }
 
 // ---------- Bedienelemente ----------
+function showError(err) {
+  status('');
+  quiz.classList.remove('find');
+  quiz.replaceChildren(el('p', 'fb bad', 'Fehler: ' + (err.message || err)),
+    el('p', 'hint', err.hint || 'Prüfe die Schreibweise oder versuche es in einer Minute erneut (die Kartendienste begrenzen Anfragen).'));
+}
 $('searchForm').onsubmit = async e => {
   e.preventDefault();
   const q = $('town').value.trim(); if (!q) return;
   $('town').blur(); closePanel(); quiz.classList.remove('find');
   try { await loadTown(q); }
-  catch (err) {
-    status('');
-    quiz.replaceChildren(el('p', 'fb bad', 'Fehler: ' + (err.message || err)),
-      el('p', 'hint', err.hint || 'Prüfe die Schreibweise oder versuche es in einer Minute erneut (die Kartendienste begrenzen Anfragen).'));
-  }
+  catch (err) { showError(err); }
 };
 $('tabClick').onclick = () => { setMode('click'); closePanel(); };
 $('tabFind').onclick = () => { setMode('find'); closePanel(); };

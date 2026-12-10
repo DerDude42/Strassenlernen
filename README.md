@@ -10,9 +10,11 @@ Strassennamen lernen – eine Website, um die Straßennamen einer Ortschaft zu l
 - Auf Deutschland beschränkt (Kartenausschnitt und Ortssuche)
 - Fortschritt wird pro Ortschaft im Browser gespeichert
 
-## Lokale Straßendaten
+## Lokale Straßendaten (Baden-Württemberg)
 
-Für Engstingen liegen die Straßen als Datei in `daten/engstingen.json` (erzeugt von der GitHub Action *Straßendaten aktualisieren*, monatlich oder manuell unter „Actions“). Die Seite nutzt diese Datei statt der Overpass-API; andere Orte werden weiterhin live geladen. Weitere Orte: Eintrag in `daten/index.json` und Abfrage in `.github/workflows/strassendaten.yml` ergänzen.
+Alle Gemeinden in Baden-Württemberg liegen als Dateien in `daten/bw/` (eine pro Gemeinde, benannt nach dem Gemeindeschlüssel), dazu der Suchindex `daten/index.json` mit Gemeindename, Landkreis, Postleitzahlen und Teilorten. Erzeugt werden sie von der GitHub Action *Straßendaten aktualisieren* (monatlich oder manuell unter „Actions“) aus dem OpenStreetMap-Auszug von Geofabrik, aufbereitet mit `scripts/build_region.py`.
+
+Die Seite sucht zuerst im Index (Gemeinde, Teilort oder PLZ) und lädt nur die passende Datei. Orte außerhalb von Baden-Württemberg werden weiterhin live über die Overpass-API geladen.
 
 Einfach `index.html` im Browser öffnen oder über GitHub Pages aufrufen.
 

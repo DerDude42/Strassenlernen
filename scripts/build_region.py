@@ -36,7 +36,8 @@ HIGHWAYS = set(('primary secondary tertiary unclassified residential living_stre
                 'primary_link secondary_link tertiary_link track path footway cycleway bridleway steps').split())
 PLACES = {'city', 'town', 'village', 'suburb', 'quarter', 'hamlet', 'neighbourhood'}
 TEIL_PLACES = PLACES - {'city', 'town'}
-DORF = {'village', 'hamlet'}                       # eigenständige Dörfer und Weiler          # als Fläche gezeichnete Orte, die Teilorte sind
+DORF = {'village', 'hamlet'}                       # eigenständige Dörfer und Weiler
+MIN_TEIL = 3         # Teilorte mit weniger Straßennamen gelten als Einzelhof          # als Fläche gezeichnete Orte, die Teilorte sind
 LANDUSE = {'residential', 'commercial', 'industrial', 'retail', 'farmyard'}
 ADDR_KEYS = ('addr:suburb', 'addr:hamlet', 'addr:district', 'addr:place')
 ROUND = 5            # Nachkommastellen der Koordinaten (5 ≈ 1 m)
@@ -243,7 +244,7 @@ def assign_teilorte(gem, ways, places, teilflaechen, addr, landuse, stats):
                 # Ortschaft mit mehreren Dörfern: Siedlung mit genau einem dieser Dörfer, sonst nächstes Dorf
                 cand = [p for p in (find_siedlung(mid) or []) if p in doerfer]
                 p = cand[0] if len(cand) == 1 else nearest_place(mid, doerfer)
-                r['t'] = p['n']; stats['grenze+dorf'] += 1; continue
+                r['t'] = p['n']; r['ortschaft'] = n; stats['grenze+dorf'] += 1; continue
         # 2.
         if addr:
             votes = Counter(addr[i][3] for i in atree.query(r['line'].buffer(ADDR_RADIUS), predicate='intersects')
@@ -259,6 +260,15 @@ def assign_teilorte(gem, ways, places, teilflaechen, addr, landuse, stats):
             r['t'] = p['n']; stats['siedlung'] += 1; continue
         # 4.
         r['t'] = nearest_place(mid, pl)['n']; stats['mitte'] += 1
+
+    # Einzelhöfe/Mini-Weiler (weniger als MIN_TEIL Straßennamen) dem umgebenden Ortsteil zuschlagen
+    names = defaultdict(set)
+    for r in ways:
+        names[r['t']].add(r['n'])
+    for r in ways:
+        if len(names[r['t']]) < MIN_TEIL and r.get('ortschaft'):
+            r['t'] = r['ortschaft']; stats['hof→ortschaft'] += 1
+        r.pop('ortschaft', None)
 
 
 def main():

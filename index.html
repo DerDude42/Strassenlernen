@@ -58,6 +58,9 @@
   .acitem:first-child{border-top:0}
   .acitem:hover,.acitem.sel{background:#fff1e8}
   .acitem b{color:var(--accent)}
+  .acitem .sub{display:block;font-size:12px;color:var(--muted)}
+  .search{display:flex;flex-direction:column;gap:4px}
+  #townList{max-height:320px}
   .teil button{display:flex;align-items:center;gap:8px}
   .teil .dot{width:12px;height:12px;border-radius:50%;flex:none}
   .teil .cnt{margin-left:auto;color:var(--muted);font-size:13px}
@@ -119,10 +122,14 @@
       <h1>Straßen<span>lernen</span></h1>
       <button class="x" id="closePanel" aria-label="Menü schließen">×</button>
     </div>
-    <form id="searchForm">
-      <input id="town" type="text" placeholder="Ortschaft oder PLZ, z. B. 72829" required autocomplete="off">
-      <button class="primary" type="submit">Laden</button>
-    </form>
+    <div class="search">
+      <form id="searchForm">
+        <input id="town" type="text" placeholder="Ortschaft oder PLZ, z. B. 72829" required autocomplete="off"
+               spellcheck="false" autocapitalize="off" role="combobox" aria-autocomplete="list" aria-controls="townList">
+        <button class="primary" type="submit">Laden</button>
+      </form>
+      <div class="aclist" id="townList" role="listbox"></div>
+    </div>
 
     <div class="tabs">
       <button id="tabClick" class="active">Straße benennen</button>
@@ -907,6 +914,85 @@ function setMode(m) {
 }
 
 // ---------- Bedienelemente ----------
+// ---------- Autovervollständigung im Suchfeld (Gemeinden, Teilorte, PLZ aus daten/index.json) ----------
+(function () {
+  const inp = $('town'), list = $('townList');
+  let items = [], sel = -1, entries = null;
+
+  async function build() {
+    if (entries) return entries;
+    const idx = (await getLocalIndex()).gemeinden;
+    const out = [], byPlz = new Map();
+    for (const e of idx) {
+      const g = gemName(e);
+      out.push({ key: norm(e.name), label: e.name, sub: [e.kreis, (e.plz || []).join(', ')].filter(Boolean).join(' · '),
+                 value: g, rank: 0 });
+      for (const t of e.aliases || []) {
+        const p = (e.teilplz || {})[t];
+        out.push({ key: norm(t), label: t, sub: `Teilort von ${e.name}` + (p ? ' · ' + p : ''),
+                   value: `${t} (${g})`, rank: 1 });
+      }
+      for (const p of e.plz || []) {
+        if (!byPlz.has(p)) byPlz.set(p, []);
+        byPlz.get(p).push(e.name);
+      }
+      for (const [t, p] of Object.entries(e.teilplz || {})) {
+        if (t === e.name) continue;
+        out.push({ key: p, plz: true, label: `${p} ${t}`, sub: `Teilort von ${e.name}`, value: `${p} ${t}`, rank: 3 });
+      }
+    }
+    for (const [p, names] of byPlz)
+      out.push({ key: p, plz: true, label: p, sub: [...new Set(names)].join(', '), value: p, rank: 2 });
+    return entries = out;
+  }
+
+  function mark(label, q) {
+    const frag = document.createDocumentFragment();
+    const i = label.toLowerCase().indexOf(q.toLowerCase());
+    if (!q || i < 0) { frag.append(label); return frag; }
+    frag.append(label.slice(0, i), el('b', '', label.slice(i, i + q.length)), label.slice(i + q.length));
+    return frag;
+  }
+
+  async function render() {
+    const raw = inp.value.trim(), q = norm(raw);
+    sel = -1; list.replaceChildren();
+    if (!q) { hide(); return; }
+    const all = await build();
+    if (norm(inp.value) !== q) return;          // inzwischen weitergetippt
+    const digits = /^\d+$/.test(q);
+    let hits = all.filter(x => digits ? (x.plz && x.key.startsWith(q)) : (!x.plz && x.key.includes(q)));
+    hits.sort((a, b) => (b.key.startsWith(q) - a.key.startsWith(q)) || (a.rank - b.rank)
+                        || a.label.localeCompare(b.label, 'de'));
+    items = hits.slice(0, 10);
+    if (items.length === 1 && norm(items[0].value) === q) items = [];
+    items.forEach((it, i) => {
+      const d = el('div', 'acitem'); d.setAttribute('role', 'option');
+      d.append(mark(it.label, raw), el('span', 'sub', it.sub));
+      d.onmousedown = e => { e.preventDefault(); choose(i); };
+      list.append(d);
+    });
+    list.style.display = items.length ? 'block' : 'none';
+  }
+  function hide() { list.style.display = 'none'; items = []; sel = -1; }
+  function highlight() {
+    [...list.children].forEach((c, i) => c.classList.toggle('sel', i === sel));
+    list.children[sel]?.scrollIntoView({ block: 'nearest' });
+  }
+  function choose(i) { inp.value = items[i].value; hide(); $('searchForm').requestSubmit(); }
+
+  inp.addEventListener('input', render);
+  inp.addEventListener('focus', () => { build(); if (inp.value.trim()) render(); });
+  inp.addEventListener('blur', () => setTimeout(hide, 150));
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' && items.length) { sel = (sel + 1) % items.length; highlight(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp' && items.length) { sel = (sel - 1 + items.length) % items.length; highlight(); e.preventDefault(); }
+    else if (e.key === 'Enter' && sel >= 0) { e.preventDefault(); choose(sel); }
+    else if (e.key === 'Escape') hide();
+  });
+  $('searchForm').addEventListener('submit', hide);
+})();
+
 function showError(err) {
   status('');
   quiz.classList.remove('find');

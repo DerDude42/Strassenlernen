@@ -379,7 +379,14 @@ def main():
         plz = sorted({r.get('p') for r in ways} - {None})
         teile = {r['t'] for r in ways} | {p['n'] for p in places if p['t'] != 'city'}
         aliases = sorted(teile - {g['name']})
-        index.append({'name': g['name'], 'kreis': g['kreis'], 'file': rel, 'plz': plz, 'aliases': aliases})
+        # häufigste PLZ je Teilort (für die Autovervollständigung, z. B. "72829 Kohlstetten")
+        tp = defaultdict(Counter)
+        for r in ways:
+            if r.get('p'):
+                tp[r['t']][r['p']] += 1
+        teilplz = {t: c.most_common(1)[0][0] for t, c in sorted(tp.items())}
+        index.append({'name': g['name'], 'kreis': g['kreis'], 'file': rel, 'plz': plz, 'aliases': aliases,
+                      'teilplz': teilplz})
 
     with open(os.path.join(args.outdir, 'index.json'), 'w', encoding='utf-8') as f:
         json.dump({'updated': today, 'region': args.land, 'gemeinden': index}, f, ensure_ascii=False, separators=sep)

@@ -377,7 +377,7 @@ async function loadLocalData(entries) {
   }))) {
     updated = updated || d.updated;
     for (const w of d.streets) if (allowed.test(w.h))
-      ways.push({ tags: { name: w.n }, p: w.p, geometry: w.g.map(([lat, lon]) => ({ lat, lon })) });
+      ways.push({ tags: { name: w.n }, p: w.p, t: w.t, geometry: w.g.map(([lat, lon]) => ({ lat, lon })) });
     for (const p of d.places || [])
       places.push({ id: p.id, lat: p.lat, lon: p.lon, p: p.p, tags: { place: p.t, name: p.n } });
   }
@@ -419,11 +419,14 @@ async function run(fn) {
   catch (err) { showError(err); }
 }
 
-// Straßen dem nächstgelegenen Teilort zuordnen; dann Teilort wählen lassen (oder direkt "wanted" laden)
+// Straßen ihrem Teilort zuordnen; dann Teilort wählen lassen (oder direkt "wanted" laden).
+// Lokale Daten bringen den Teilort schon mit (Feld t, beim Aufbereiten aus Ortsteilgrenzen, Adressen
+// und Siedlungsflächen bestimmt); sonst gilt der nächstgelegene Ortsmittelpunkt.
 function chooseTeil({ ways, places, info, wanted, title, nameFor, inputValue }) {
   const teile = places.filter(p => TEILORT_TYPES.includes(p.tags?.place) && p.tags?.name);
   const k = Math.cos(ways[0].geometry[0].lat * Math.PI / 180);
   for (const w of ways) {
+    if (w.t) { w.teil = w.t; continue; }
     const m = w.geometry[Math.floor(w.geometry.length / 2)];
     let best = null, bd = Infinity;
     for (const t of teile) {

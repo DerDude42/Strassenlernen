@@ -37,9 +37,11 @@ jobs:
             https://download.geofabrik.de/europe/germany/baden-wuerttemberg-latest.osm.pbf
           ls -lh bw.osm.pbf
 
-      - name: Nur Straßen, Grenzen und Orte behalten
+      - name: Nur Straßen, Grenzen, Orte, Adressen und bebaute Flächen behalten
         run: |
-          osmium tags-filter bw.osm.pbf w/highway r/boundary=administrative,postal_code n/place \
+          osmium tags-filter bw.osm.pbf w/highway r/boundary=administrative,postal_code nwr/place \
+            nwr/addr:suburb nwr/addr:hamlet nwr/addr:district nwr/addr:place \
+            wr/landuse=residential,commercial,industrial,retail,farmyard \
             -o gefiltert.osm.pbf --overwrite
           ls -lh gefiltert.osm.pbf
           rm bw.osm.pbf

@@ -63,7 +63,8 @@ class AreaHandler(osmium.SimpleHandler):
         if lvl == '4' and name == self.land_name:
             self.land.append(geom)
         elif lvl == '6':
-            self.kreise.append((name, geom))
+            self.kreise.append((t.get('name:de') or name, geom,
+                                t.get('de:amtlicher_gemeindeschluessel') or t.get('de:regionalschluessel') or ('r%d' % a.orig_id())))
         elif lvl == '8':
             gid = (t.get('de:amtlicher_gemeindeschluessel') or t.get('de:regionalschluessel')
                    or ('r%d' % a.orig_id()))
@@ -142,11 +143,17 @@ def main():
         if g['id'] in seen:
             g['id'] = g['id'] + '-' + str(len(seen))
         seen.add(g['id'])
-    log(f'  {len(gem)} Gemeinden, {len(ah.kreise)} Kreise, {len(ah.plz)} PLZ-Gebiete, {len(ah.places)} Orte')
-
-    find_kreis = lookup([k for k, _ in ah.kreise], [g for _, g in ah.kreise]) if ah.kreise else (lambda p: None)
+    find_kreis = lookup([k for k, _, _ in ah.kreise], [g for _, g, _ in ah.kreise]) if ah.kreise else (lambda p: None)
     for g in gem:
         g['kreis'] = find_kreis(g['geom'].representative_point()) or ''
+    # Stadtkreise (z. B. Stuttgart): nur als Kreis eingetragen, ohne eigene Gemeindegrenze
+    in_gem = lookup(list(range(len(gem))), [g['geom'] for g in gem]) if gem else (lambda p: None)
+    for name, geom, kid in ah.kreise:
+        pt = geom.representative_point()
+        if land.contains(pt) and in_gem(pt) is None:
+            gem.append({'id': kid, 'name': name, 'geom': geom, 'kreis': name})
+            log(f'  Stadtkreis als Gemeinde: {name}')
+    log(f'  {len(gem)} Gemeinden, {len(ah.kreise)} Kreise, {len(ah.plz)} PLZ-Gebiete, {len(ah.places)} Orte')
     find_gem = lookup(list(range(len(gem))), [g['geom'] for g in gem])
     find_plz = lookup([p for p, _ in ah.plz], [g for _, g in ah.plz]) if ah.plz else (lambda p: None)
 

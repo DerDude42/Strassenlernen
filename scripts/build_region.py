@@ -186,7 +186,15 @@ def assign_teilorte(gem, ways, places, teilflaechen, addr, landuse, stats):
     # 1. Ortsteilgrenzen / place-Flächen (nur die, die überwiegend in der Gemeinde liegen)
     flaechen = [(n, g) for n, g in teilflaechen
                 if n != gname and ggeom.intersection(g).area > 0.5 * g.area]
-    find_flaeche = lookup([n for n, _ in flaechen], [g for _, g in flaechen]) if flaechen else None
+    find_flaeche = None
+    if flaechen:
+        ftree = STRtree([g for _, g in flaechen])
+        fareas = [g.area for _, g in flaechen]
+
+        def find_flaeche(pt):
+            # bei verschachtelten Grenzen (z. B. Kernstadt > Stadtteil) die kleinste, also feinste nehmen
+            hits = ftree.query(pt, predicate='intersects')
+            return flaechen[min(hits, key=lambda i: fareas[i])][0] if len(hits) else None
 
     # 2. Adressen: Punkte mit Straßennamen und Teilort
     if addr:
